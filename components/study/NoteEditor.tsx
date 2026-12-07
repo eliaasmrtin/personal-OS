@@ -20,6 +20,7 @@ export type EditorViewMode = "write" | "split" | "read";
 
 export interface NoteEditorHandle {
   appendMarkdown: (markdown: string) => void;
+  applyExternalUpdate: (patch: { title?: string; content: string }) => void;
 }
 
 interface NoteEditorProps {
@@ -89,6 +90,13 @@ export function NoteEditor({
       const nextContent = `${content}${separator}---\n\n${markdown}\n`;
       setContent(nextContent);
       latestRef.current = { id: note.id, title, content: nextContent, dirty: true };
+      void flushSave();
+    },
+    applyExternalUpdate(patch: { title?: string; content: string }) {
+      const nextTitle = patch.title !== undefined ? patch.title : title;
+      setTitle(nextTitle);
+      setContent(patch.content);
+      latestRef.current = { id: note.id, title: nextTitle, content: patch.content, dirty: true };
       void flushSave();
     },
   }));

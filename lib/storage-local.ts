@@ -1,11 +1,16 @@
 /**
  * Repositorio local basado en IndexedDB (fallback sin configuración).
- * Stores: subjects · notes · pdfs · pdf_blobs · accounts · portfolio_positions · transactions
+ * Stores: subjects · notes · pdfs · pdf_blobs · accounts · portfolio_positions · transactions · daily_briefings · briefing_preferences
  */
+import { DEFAULT_BRIEFING_PREFERENCES } from "./briefing-catalog";
 import { assertPdf, type Repository } from "./storage";
 import type {
   Account,
   AccountInput,
+  BriefingPreferences,
+  BriefingPreferencesInput,
+  DailyBriefing,
+  DailyBriefingInput,
   Note,
   NoteInput,
   PdfDocument,
@@ -19,7 +24,7 @@ import type {
 import { nowIso, uid } from "./utils";
 
 const DB_NAME = "personal-os";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 type StoreName =
   | "subjects"
@@ -28,7 +33,9 @@ type StoreName =
   | "pdf_blobs"
   | "accounts"
   | "portfolio_positions"
-  | "transactions";
+  | "transactions"
+  | "daily_briefings"
+  | "briefing_preferences";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -49,6 +56,12 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains("transactions")) {
         db.createObjectStore("transactions", { keyPath: "id" }).createIndex("date", "date");
+      }
+      if (!db.objectStoreNames.contains("daily_briefings")) {
+        db.createObjectStore("daily_briefings", { keyPath: "date" });
+      }
+      if (!db.objectStoreNames.contains("briefing_preferences")) {
+        db.createObjectStore("briefing_preferences", { keyPath: "id" });
       }
     };
     req.onsuccess = () => {
@@ -155,6 +168,12 @@ export class LocalRepository implements Repository {
   async listNotes(subjectId: string): Promise<Note[]> {
     const notes = await this.getAllByIndex<Note>("notes", "subjectId", subjectId);
     return notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async getLatestNote(): Promise<Note | null> {
+    const all = await this.getAll<Note>("notes");
+    if (all.length === 0) return null;
+    return all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ?? null;
   }
 
   async createNote(subjectId: string, input?: Partial<NoteInput>): Promise<Note> {
@@ -362,5 +381,68 @@ export class LocalRepository implements Repository {
     const tx = db.transaction("transactions", "readwrite");
     tx.objectStore("transactions").delete(id);
     await txDone(tx);
+  }
+
+  // --- Morning Briefing ------------------------------------------------------
+
+  async getDailyBriefing(date: string): Promise<DailyBriefing | null> {
+    const record = await this.get<DailyBriefing>("daily_briefings", date);
+    return record ?? null;
+  }
+
+  async saveDailyBriefing(input: DailyBriefingInput): Promise<DailyBriefing> {
+    const existing = await this.getDailyBriefing(input.date);
+    const now = nowIso();
+    const record: DailyBriefing = {
+      id: existing?.id ?? uid(),
+      date: input.date,
+      executiveSummary: input.executiveSummary,
+      items: input.items,
+      aiGenerated: input.aiGenerated,
+      model: input.model,
+      notice: input.notice,
+      sourcesUsed: input.sourcesUsed,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    await this.put("daily_briefings", record);
+    return record;
+  }
+
+  async getBriefingPreferences(): Promise<BriefingPreferences> {
+    const stored = await this.get<BriefingPreferences & { id: string }>(
+      "briefing_preferences",
+      "default",
+    );
+    if (!stored) return { ...DEFAULT_BRIEFING_PREFERENCES };
+    return {
+      enabledCategories: stored.enabledCategories?.length
+        ? stored.enabledCategories
+        : [...DEFAULT_BRIEFING_PREFERENCES.enabledCategories],
+      disabledFeedIds: stored.disabledFeedIds ?? [],
+      customFeeds: stored.customFeeds ?? [],
+      updatedAt: stored.updatedAt ?? nowIso(),
+    };
+  }
+
+  async saveBriefingPreferences(
+    input: BriefingPreferencesInput,
+  ): Promise<BriefingPreferences> {
+    const record: BriefingPreferences & { id: string } = {
+      id: "default",
+      enabledCategories: input.enabledCategories.length
+        ? input.enabledCategories
+        : [...DEFAULT_BRIEFING_PREFERENCES.enabledCategories],
+      disabledFeedIds: input.disabledFeedIds,
+      customFeeds: input.customFeeds,
+      updatedAt: nowIso(),
+    };
+    await this.put("briefing_preferences", record);
+    return {
+      enabledCategories: record.enabledCategories,
+      disabledFeedIds: record.disabledFeedIds,
+      customFeeds: record.customFeeds,
+      updatedAt: record.updatedAt,
+    };
   }
 }

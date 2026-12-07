@@ -1,0 +1,482 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  PanelRightClose,
+  RotateCcw,
+  Send,
+  Square,
+} from "lucide-react";
+import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
+import { AIMessageExtras, ReasoningToggle } from "@/components/ui/AIMessageExtras";
+import { WORKSPACE_QUICK_ACTIONS } from "@/lib/agenda-prompts";
+import { consumeAIStream } from "@/lib/ai-client";
+import type {
+  AIReasoningMode,
+  AISource,
+  AIStatusResponse,
+  CalendarEventItem,
+  ChatActionItem,
+  ChatMessage,
+  ClientAIAction,
+  EmailMessageItem,
+  WorkspaceAIRequestBody,
+  WorkspaceQuickAction,
+} from "@/lib/types";
+import { cn, uid } from "@/lib/utils";
+
+export interface WorkspaceActionResult {
+  detail?: string;
+  undo?: () => Promise<void>;
+}
+
+interface AgendaAIPanelProps {
+  events: CalendarEventItem[];
+  emails: EmailMessageItem[];
+  focusedEmail: EmailMessageItem | null;
+  onExecuteAction: (action: ClientAIAction) => Promise<WorkspaceActionResult>;
+  onClose?: () => void;
+}
+
+export function AgendaAIPanel({
+  events,
+  emails,
+  focusedEmail,
+  onExecuteAction,
+  onClose,
+}: AgendaAIPanelProps) {
+  const [status, setStatus] = useState<AIStatusResponse | null>(null);
+  const [reasoning, setReasoning] = useState<AIReasoningMode>("fast");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [streaming, setStreaming] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const undoMapRef = useRef<Map<string, () => Promise<void>>>(new Map());
+
+  useEffect(() => {
+    fetch("/api/ai/status")
+      .then((r) => r.json())
+      .then((d: AIStatusResponse) => setStatus(d))
+      .catch(() => setStatus({ configured: false, providers: [], lastUsed: null }));
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages, streaming]);
+
+  function patchActionItem(
+    msgId: string,
+    actionId: string,
+    updater: (item: ChatActionItem) => ChatActionItem,
+  ) {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              actions: (m.actions ?? []).map((item) =>
+                item.action.id === actionId ? updater(item) : item,
+              ),
+            }
+          : m,
+      ),
+    );
+  }
+
+  async function runAutoAction(msgId: string, action: ClientAIAction) {
+    const placeholder: ChatActionItem = { action, status: "applied", canUndo: false };
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId ? { ...m, actions: [...(m.actions ?? []), placeholder] } : m,
+      ),
+    );
+
+    try {
+      const res = await onExecuteAction(action);
+      if (res.undo) undoMapRef.current.set(action.id, res.undo);
+      patchActionItem(msgId, action.id, (item) => ({
+        ...item,
+        status: "applied",
+        detail: res.detail ?? action.summary,
+        canUndo: Boolean(res.undo),
+      }));
+    } catch (err) {
+      patchActionItem(msgId, action.id, (item) => ({
+        ...item,
+        status: "failed",
+        detail: err instanceof Error ? err.message : "No se pudo aplicar el cambio.",
+        canUndo: false,
+      }));
+    }
+  }
+
+  async function handleConfirmAction(msgId: string, actionId: string) {
+    const msg = messages.find((m) => m.id === msgId);
+    const target = msg?.actions?.find((a) => a.action.id === actionId);
+    if (!target) return;
+
+    try {
+      const res = await onExecuteAction(target.action);
+      if (res.undo) undoMapRef.current.set(actionId, res.undo);
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "confirmed",
+        detail: res.detail ?? item.action.summary,
+        canUndo: Boolean(res.undo),
+      }));
+    } catch (err) {
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "failed",
+        detail: err instanceof Error ? err.message : "No se pudo completar la acción.",
+      }));
+    }
+  }
+
+  async function handleUndoAction(msgId: string, actionId: string) {
+    const undoFn = undoMapRef.current.get(actionId);
+    if (!undoFn) return;
+    try {
+      await undoFn();
+      undoMapRef.current.delete(actionId);
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "undone",
+        canUndo: false,
+      }));
+    } catch (err) {
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "failed",
+        detail: err instanceof Error ? err.message : "No se pudo deshacer.",
+      }));
+    }
+  }
+
+  function handleCancelAction(msgId: string, actionId: string) {
+    patchActionItem(msgId, actionId, (item) => ({
+      ...item,
+      status: "cancelled",
+      canUndo: false,
+    }));
+  }
+
+  async function sendMessage(
+    text: string,
+    opts?: { action?: WorkspaceQuickAction; label?: string },
+  ) {
+    const trimmed = text.trim();
+    if (!trimmed || streaming) return;
+
+    const userMsg: ChatMessage = {
+      id: uid(),
+      role: "user",
+      content: trimmed,
+      label: opts?.label,
+    };
+    const assistantId = uid();
+    const history = [...messages, userMsg];
+
+    setMessages([...history, { id: assistantId, role: "assistant", content: "" }]);
+    if (!opts?.action) setInput("");
+    setStreaming(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const body: WorkspaceAIRequestBody = {
+        mode: "chat",
+        messages: history.map((m) => ({ role: m.role, content: m.content })),
+        action: opts?.action,
+        events,
+        emails,
+        focusedEmail,
+        reasoning,
+      };
+
+      const res = await fetch("/api/ai/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errJson?.error || `Error ${res.status} del servidor.`);
+      }
+
+      let streamErr: string | null = null;
+      const finalText = await consumeAIStream(res, {
+        onText: (fullText) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, content: fullText, statusLabel: undefined } : m,
+            ),
+          );
+        },
+        onStatus: (label) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, statusLabel: label } : m)),
+          );
+        },
+        onSources: (sources: AISource[]) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, sources } : m)),
+          );
+        },
+        onAction: (action: ClientAIAction) => {
+          if (action.mode === "confirm") {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, actions: [...(m.actions ?? []), { action, status: "pending" }] }
+                  : m,
+              ),
+            );
+          } else {
+            void runAutoAction(assistantId, action);
+          }
+        },
+        onError: (msg) => {
+          streamErr = msg;
+        },
+      });
+
+      if (streamErr) throw new Error(streamErr);
+
+      if (!finalText.trim()) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId && !(m.actions?.length)
+              ? { ...m, content: "_Sin respuesta del modelo._", statusLabel: undefined }
+              : { ...m, statusLabel: undefined },
+          ),
+        );
+      }
+    } catch (err) {
+      if ((err as Error).name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId && !m.content
+              ? { ...m, content: "_Generación detenida._", statusLabel: undefined }
+              : { ...m, statusLabel: undefined },
+          ),
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : "Error inesperado.";
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? { ...m, content: msg, error: true, statusLabel: undefined }
+              : m,
+          ),
+        );
+      }
+    } finally {
+      abortRef.current = null;
+      setStreaming(false);
+    }
+  }
+
+  function handleCopy(id: string, text: string) {
+    navigator.clipboard?.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1500);
+  }
+
+  const activeModel = reasoning === "deep" ? (status?.deepModel ?? status?.model) : status?.model;
+
+  return (
+    <div className="flex flex-col h-full min-h-0 bg-canvas">
+      {/* Cabecera */}
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-white/[0.06]">
+        <div className="min-w-0">
+          <div className="text-[13px] font-semibold text-label truncate">Asistente Agenda y Correo</div>
+          <div className="text-[10.5px] font-mono text-label-3 truncate">
+            {status?.configured ? `${status.label ?? "IA"} · ${activeModel}` : "Clave API pendiente"}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <ReasoningToggle value={reasoning} onChange={setReasoning} disabled={streaming} />
+          {messages.length > 0 && !streaming && (
+            <button
+              type="button"
+              onClick={() => setMessages([])}
+              title="Reiniciar conversación"
+              className="rounded-md p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              title="Ocultar panel"
+              className="rounded-md p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
+            >
+              <PanelRightClose className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {status && !status.configured && (
+        <div className="mx-3 mt-3 rounded-lg bg-surface border border-white/[0.08] p-3 text-[12px] text-label-2 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-label-3 shrink-0 mt-0.5" />
+          <div className="leading-relaxed">
+            Configura una clave en <code className="font-mono text-label">.env.local</code>{" "}
+            (Gemini, OpenRouter, Groq u Ollama) para activar el asistente.
+          </div>
+        </div>
+      )}
+
+      {/* Contexto activo */}
+      <div className="px-3 py-2 border-b border-white/[0.06] flex items-center justify-between text-[11px] font-mono text-label-3">
+        <span>{events.length} eventos</span>
+        <span>·</span>
+        <span>{emails.length} correos</span>
+        {focusedEmail && <span className="truncate max-w-[110px] text-accent">1 abierto</span>}
+      </div>
+
+      {/* Acciones rápidas en 1 clic */}
+      <div className="px-3 py-2.5 border-b border-white/[0.06] space-y-1.5">
+        {WORKSPACE_QUICK_ACTIONS.map((qa) => (
+          <button
+            key={qa.id}
+            type="button"
+            disabled={streaming}
+            onClick={() => void sendMessage(qa.prompt, { action: qa.id, label: qa.label })}
+            className="w-full rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.13] disabled:opacity-40 px-2.5 py-2 text-left text-[11.5px] font-medium text-label-2 hover:text-label transition-colors leading-snug"
+          >
+            {qa.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Conversación */}
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+        {messages.length === 0 ? (
+          <div className="h-full flex items-center justify-center text-center px-5 py-8">
+            <p className="text-[12.5px] text-label-3 leading-relaxed">
+              Pídeme añadir o quitar citas, detectar fechas en correos o redactar y enviar un correo
+              directamente.
+            </p>
+          </div>
+        ) : (
+          messages.map((msg, idx) => {
+            const isLastAssistant =
+              streaming && idx === messages.length - 1 && msg.role === "assistant";
+            return (
+              <div
+                key={msg.id}
+                className={cn(
+                  "text-[13px]",
+                  msg.role === "user"
+                    ? "rounded-lg bg-elevated border border-white/[0.08] px-3 py-2 text-label"
+                    : msg.error
+                      ? "rounded-lg bg-sys-red/10 border border-sys-red/25 px-3 py-2 text-sys-red"
+                      : "px-1 py-1.5 border-b border-white/[0.06] last:border-b-0",
+                )}
+              >
+                {msg.role === "user" ? (
+                  <div className="whitespace-pre-wrap leading-relaxed">
+                    {msg.label ? <span className="font-medium text-label">{msg.label}</span> : msg.content}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {msg.content ? (
+                      <MarkdownRenderer content={msg.content} compact />
+                    ) : !msg.statusLabel && !(msg.actions?.length) ? (
+                      <span className="inline-block w-1.5 h-3.5 bg-label-2 animate-pulse-soft" />
+                    ) : null}
+
+                    <AIMessageExtras
+                      statusLabel={msg.statusLabel}
+                      isStreaming={isLastAssistant}
+                      actions={msg.actions}
+                      sources={msg.sources}
+                      onUndoAction={(actionId) => void handleUndoAction(msg.id, actionId)}
+                      onConfirmAction={(actionId) => void handleConfirmAction(msg.id, actionId)}
+                      onCancelAction={(actionId) => handleCancelAction(msg.id, actionId)}
+                    />
+
+                    {msg.content && !msg.error && !streaming && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(msg.id, msg.content)}
+                          className="inline-flex items-center gap-1 text-[11px] text-label-3 hover:text-label transition-colors"
+                        >
+                          {copiedId === msg.id ? (
+                            <Check className="w-3 h-3 text-label-2" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedId === msg.id ? "Copiado" : "Copiar"}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Entrada */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void sendMessage(input);
+        }}
+        className="p-3 border-t border-white/[0.06]"
+      >
+        <div className="flex items-end gap-2 rounded-lg bg-surface border border-white/[0.09] focus-within:border-white/[0.22] px-3 py-2 transition-colors">
+          <textarea
+            rows={2}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void sendMessage(input);
+              }
+            }}
+            placeholder="Añade una cita, borra un evento o redacta un correo…"
+            className="flex-1 resize-none bg-transparent text-[13px] text-label placeholder:text-label-3 focus:outline-none max-h-32"
+          />
+          {streaming ? (
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              title="Detener"
+              className="rounded-md bg-sys-red/20 hover:bg-sys-red/30 p-2 text-sys-red transition-colors shrink-0"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim()}
+              title="Enviar (Enter)"
+              className="rounded-md bg-accent hover:bg-accent-hover disabled:opacity-35 p-2 text-white transition-colors shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}

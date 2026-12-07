@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { getAIProvider, toTextStream, type AIAttachment, type AIMessage } from "@/lib/ai";
+import { getAIProvider, toNDJSONStream, type AIAttachment, type AIMessage } from "@/lib/ai";
+import { STUDY_DATA_TOOLS, tryHandleStudyDataTool } from "@/lib/ai-action-tools";
+import { tryHandleWebTool, WEB_TOOL_DEFINITIONS } from "@/lib/ai-web-tools";
 import { actionInstruction, STUDY_SYSTEM_PROMPT } from "@/lib/study-prompts";
 import type { StudyRequestBody } from "@/lib/types";
 
@@ -21,7 +23,10 @@ export async function POST(req: Request) {
 
   if (!provider.isConfigured()) {
     return NextResponse.json(
-      { error: "Configura GEMINI_API_KEY en .env.local para activar el asistente de IA." },
+      {
+        error:
+          "Configura al menos un proveedor de IA en .env.local (GEMINI_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY u OLLAMA_BASE_URL).",
+      },
       { status: 503 },
     );
   }
@@ -42,11 +47,21 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Falta el mensaje para la IA." }, { status: 400 });
   }
 
-  // Construcción del contexto de estudio en el system prompt
-  const contextBlocks: string[] = [STUDY_SYSTEM_PROMPT];
+  const contextBlocks: string[] = [
+    STUDY_SYSTEM_PROMPT,
+    `Fecha actual: ${new Date().toISOString().slice(0, 10)}`,
+  ];
 
   if (body.subjectName?.trim()) {
-    contextBlocks.push(`Asignatura actual: ${body.subjectName.trim()}`);
+    contextBlocks.push(`Asignatura activa: ${body.subjectName.trim()}`);
+  }
+
+  if (body.catalog) {
+    const subjLine = body.catalog.subjects.map((s) => `${s.name} [id=${s.id}]`).join(", ");
+    const notesLine = body.catalog.notes.map((n) => `${n.title} [id=${n.id}]`).join(", ");
+    contextBlocks.push(
+      `<catalogo_estudio>\nAsignaturas: ${subjLine || "ninguna"}\nApuntes en asignatura activa: ${notesLine || "ninguno"}\n</catalogo_estudio>`,
+    );
   }
 
   if (body.note && (body.note.title || body.note.content)) {
@@ -72,7 +87,6 @@ export async function POST(req: Request) {
     );
   }
 
-  // Enriquecemos el último turno de usuario si viene una acción rápida o selección
   if (body.action) {
     const instruction = actionInstruction(body.action, body.selection);
     const last = messages.at(-1);
@@ -94,18 +108,34 @@ export async function POST(req: Request) {
     }
   }
 
-  const stream = toTextStream(
-    provider.streamChat({
+  // En acciones rápidas predefinidas sobre apunte/PDF mantenemos velocidad sin bucle de herramientas;
+  // en chat libre activamos búsqueda web + ejecución Python + herramientas de edición híbrida.
+  const enableAgenticTools = !body.action;
+
+  const stream = toNDJSONStream(
+    provider.streamEvents({
       system: contextBlocks.join("\n\n"),
       messages,
       attachments,
+      reasoning: body.reasoning ?? "fast",
+      enableCodeExecution: enableAgenticTools,
+      tools: enableAgenticTools ? [...WEB_TOOL_DEFINITIONS, ...STUDY_DATA_TOOLS] : undefined,
+      onToolCall: enableAgenticTools
+        ? async (call) => {
+            const webRes = await tryHandleWebTool(call.name, call.arguments);
+            if (webRes) return webRes;
+            const dataRes = tryHandleStudyDataTool(call.name, call.arguments);
+            if (dataRes) return dataRes;
+            return { result: { error: `Herramienta desconocida: ${call.name}` } };
+          }
+        : undefined,
       signal: req.signal,
     }),
   );
 
   return new Response(stream, {
     headers: {
-      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Type": "application/x-ndjson; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
     },
   });

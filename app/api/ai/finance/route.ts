@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { getAIProvider, toTextStream, type AIMessage } from "@/lib/ai";
+import { getAIProvider, toNDJSONStream, type AIMessage } from "@/lib/ai";
+import { FINANCE_DATA_TOOLS, tryHandleFinanceDataTool } from "@/lib/ai-action-tools";
+import {
+  MARKET_LOOKUP_TOOL_DEFINITION,
+  tryHandleWebTool,
+  WEB_TOOL_DEFINITIONS,
+} from "@/lib/ai-web-tools";
 import { financeActionInstruction, FINANCE_SYSTEM_PROMPT } from "@/lib/finance-prompts";
 import type { FinanceAIRequestBody } from "@/lib/types";
 
@@ -21,7 +27,10 @@ export async function POST(req: Request) {
 
   if (!provider.isConfigured()) {
     return NextResponse.json(
-      { error: "Define GEMINI_API_KEY en .env.local para activar el analista financiero." },
+      {
+        error:
+          "Configura al menos un proveedor de IA en .env.local (GEMINI_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY u OLLAMA_BASE_URL).",
+      },
       { status: 503 },
     );
   }
@@ -46,7 +55,7 @@ export async function POST(req: Request) {
   const summary =
     rawSummary.length > MAX_SUMMARY_CHARS ? rawSummary.slice(0, MAX_SUMMARY_CHARS) : rawSummary;
 
-  const system = `${FINANCE_SYSTEM_PROMPT}\n\n<contexto_financiero>\n${summary}\n</contexto_financiero>`;
+  const system = `${FINANCE_SYSTEM_PROMPT}\n\nFecha actual: ${new Date().toISOString().slice(0, 10)}\n\n<contexto_financiero>\n${summary}\n</contexto_financiero>`;
 
   if (body.action) {
     const instruction = financeActionInstruction(body.action);
@@ -61,17 +70,41 @@ export async function POST(req: Request) {
     }
   }
 
-  const stream = toTextStream(
-    provider.streamChat({
+  // En chat libre y análisis de activo activamos búsqueda web, mercado en vivo, Python y edición híbrida.
+  const enableDataEdits = !body.action;
+  const enableSearchAndCalc = !body.action || body.action === "asset_analysis" || body.action === "markets";
+
+  const tools = enableDataEdits
+    ? [...WEB_TOOL_DEFINITIONS, MARKET_LOOKUP_TOOL_DEFINITION, ...FINANCE_DATA_TOOLS]
+    : enableSearchAndCalc
+      ? [...WEB_TOOL_DEFINITIONS, MARKET_LOOKUP_TOOL_DEFINITION]
+      : undefined;
+
+  const stream = toNDJSONStream(
+    provider.streamEvents({
       system,
       messages,
+      reasoning: body.reasoning ?? "fast",
+      enableCodeExecution: true,
+      tools,
+      onToolCall: tools
+        ? async (call) => {
+            const webRes = await tryHandleWebTool(call.name, call.arguments);
+            if (webRes) return webRes;
+            if (enableDataEdits) {
+              const finRes = tryHandleFinanceDataTool(call.name, call.arguments);
+              if (finRes) return finRes;
+            }
+            return { result: { error: `Herramienta desconocida: ${call.name}` } };
+          }
+        : undefined,
       signal: req.signal,
     }),
   );
 
   return new Response(stream, {
     headers: {
-      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Type": "application/x-ndjson; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
     },
   });

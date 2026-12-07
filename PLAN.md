@@ -35,7 +35,7 @@ Leyenda: `[x]` hecho · `[ ]` pendiente
 
 ---
 
-## Fase 2 — Economía ✅ (actual)
+## Fase 2 — Economía ✅
 
 - [x] Modelo de datos: `accounts`, `portfolio_positions` y `transactions` en `supabase/schema.sql` + `lib/storage.ts` (Supabase + IndexedDB fallback + datos demo en `lib/finance-seed.ts`)
 - [x] Patrimonio total (liquidez en cuentas + cartera de inversión en EUR) con Modo Privacidad y edición rápida de saldos
@@ -45,21 +45,23 @@ Leyenda: `[x]` hecho · `[ ]` pendiente
 - [x] Buscador y explorador de acciones/ETFs/fondos (`/api/finance/search` + `/api/finance/chart`) con gráfica en tiempo real e histórico (`1D`–`5A`), rango 52 semanas, drawdown y análisis IA por activo
 - [x] Cartera personalizable (añadir/editar/eliminar posiciones con conversión automática a EUR, P&L total €/% y variación diaria) + donut patrimonial (`recharts`)
 - [x] Analista IA financiero (`/api/ai/finance`) con acciones rápidas de diversificación, auditoría de gastos y resumen de mercados
+- [x] Capacidades agentic transversales en Estudio y Economía: búsqueda web real con citas (`web_search`, `read_webpage`, `lookup_market_asset`), verificación numérica en Python (`code_execution`), selector de razonamiento (`Rápido` / `Profundo`) y edición híbrida de datos (altas/ediciones automáticas con *Deshacer*; borrados con confirmación en 1 clic)
 
-## Fase 3 — Briefing diario
+## Fase 3 — Briefing diario ✅
 
-- [ ] `/api/ai/briefing`: 5 noticias del día (geopolítica, economía, tecnología, ciencia,
-      matemáticas, filosofía) usando `AIProvider` + búsqueda/grounding
-- [ ] Resumen del día en 3 líneas + "idea para pensar"
-- [ ] Caché diaria (tabla `briefings`) y generación programada
-- [ ] Vista de tarjetas con lectura en modo enfoque
+- [x] Cabecera editorial contextual (saludo según hora y fecha en español) + franja compacta de Pulso Diario clicable: Pulso Económico (Patrimonio Total con Modo Privacidad + Nasdaq 100, IBEX 35 y Oro), Último Estudio (acceso en 1 clic al último apunte) y Agenda y Correo (listo para Fase 4)
+- [x] `/api/briefing/news`: cosecha paralela (`Promise.allSettled`) de 15 fuentes RSS abiertas (Geopolítica, Política, Economía, Tecnología, Ciencia, Matemáticas y Filosofía), soporte opcional `x-cron-secret` / `CRON_SECRET`, curación editorial en español con `AIProvider` y fallback inteligente RSS cuando no hay IA o falla
+- [x] Caché diaria por fecha (`YYYY-MM-DD`) en `daily_briefings` y preferencias personalizables en `briefing_preferences` (`supabase/schema.sql` + `lib/storage.ts` con Supabase e IndexedDB v3), botón "Regenerar briefing" y modal de ajustes de temas y feeds RSS propios
+- [x] Interacción en cada pieza: enlace a fuente original, panel lateral colapsable **"Profundizar con IA"** (`/api/ai/briefing` con Markdown + KaTeX + lectura web/búsqueda) y **"Guardar en Estudio"** (crea un apunte directamente en la asignatura elegida)
 
-## Fase 4 — Agenda y Correo
+## Fase 4 — Agenda y Correo ✅
 
-- [ ] OAuth Google (scopes Gmail readonly + Calendar) vía Supabase Auth
-- [ ] Bandeja priorizada con resúmenes IA y respuestas sugeridas
-- [ ] Vista de agenda (día / semana) + creación rápida de eventos
-- [ ] Integración: bloques de estudio en el calendario desde el Modo Estudio
+- [x] Capa de IA multi-proveedor gratuita con fallback automático (`lib/ai.ts`): Google Gemini (`gemini-3.8-flash` / PDF nativo) → OpenRouter (`openrouter/free`) → Groq (`openai/gpt-oss-120b`) → Ollama local, más modal discreto de estado/ajustes en sidebar y barra móvil (`AIStatusControl`)
+- [x] Conexión OAuth 2.0 con Google (`/api/google/auth`, `/callback`, `/status`, `/disconnect`) con cookies `httpOnly` cifradas AES-256-GCM, refresh token automático y Modo Demo elegante ("Conectar Google" + toggle "Ver datos de ejemplo")
+- [x] Vista de Calendario estilo Apple Calendar Dark (`/api/google/calendar`): vistas Agenda (Lista), Semana y Mes, enlaces directos a Google Meet y modal "+ Nuevo evento" con formulario rápido + creación desde texto natural asistida por IA
+- [x] Vista de Correo Inteligente (`/api/google/gmail`): filtros Prioritarios / Sin leer / Todos, búsqueda, lectura limpia en modo oscuro, acciones Marcar leído / Archivar / Abrir en Gmail, "Redactar respuesta con IA" y botón estrella **"Resumen ejecutivo de mi bandeja (IA)"** (🔴 / 🟡 / ⚪)
+- [x] Panel lateral IA de Agenda y Correo (`/api/ai/workspace`) con acciones rápidas de huecos de estudio, correos urgentes y detección de exámenes/entregas + conexión en tiempo real con la 3ª tarjeta del Pulso Diario en Morning Briefing
+- [x] Documentación actualizada: `.env.example`, `GOOGLE_OAUTH_SETUP.md`, `ARQUITECTURA.md` y `PLAN.md`
 
 ## Transversal (continuo)
 - [ ] Sincronización offline-first (cola local → Supabase)

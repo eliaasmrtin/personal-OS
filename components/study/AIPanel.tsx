@@ -15,14 +15,35 @@ import {
   X,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
+import { AIMessageExtras, ReasoningToggle } from "@/components/ui/AIMessageExtras";
+import { consumeAIStream } from "@/lib/ai-client";
 import type { Repository } from "@/lib/storage";
 import { QUICK_ACTIONS } from "@/lib/study-prompts";
-import type { ChatMessage, Note, PdfDocument, StudyAction, StudyRequestBody } from "@/lib/types";
+import type {
+  AIReasoningMode,
+  AISource,
+  ChatActionItem,
+  ChatMessage,
+  ClientAIAction,
+  Note,
+  PdfDocument,
+  StudyAction,
+  StudyRequestBody,
+} from "@/lib/types";
 import { blobToBase64, cn, uid } from "@/lib/utils";
+
+export interface ExecutedActionResult {
+  detail?: string;
+  undo?: () => Promise<void>;
+}
 
 interface AIPanelProps {
   repo: Repository;
   subjectName?: string;
+  catalog: {
+    subjects: { id: string; name: string }[];
+    notes: { id: string; title: string }[];
+  };
   note: Note | null;
   pdfs: PdfDocument[];
   selectedPdfId: string | null;
@@ -30,6 +51,7 @@ interface AIPanelProps {
   selection: string;
   onClearSelection: () => void;
   onAppendToNote: (markdown: string) => void;
+  onExecuteAction: (action: ClientAIAction) => Promise<ExecutedActionResult>;
   onClose?: () => void;
 }
 
@@ -37,11 +59,13 @@ interface AIStatus {
   configured: boolean;
   label?: string;
   model?: string;
+  deepModel?: string;
 }
 
 export function AIPanel({
   repo,
   subjectName,
+  catalog,
   note,
   pdfs,
   selectedPdfId,
@@ -49,9 +73,11 @@ export function AIPanel({
   selection,
   onClearSelection,
   onAppendToNote,
+  onExecuteAction,
   onClose,
 }: AIPanelProps) {
   const [status, setStatus] = useState<AIStatus | null>(null);
+  const [reasoning, setReasoning] = useState<AIReasoningMode>("fast");
   const [includeNote, setIncludeNote] = useState(true);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -60,6 +86,7 @@ export function AIPanel({
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const undoMapRef = useRef<Map<string, () => Promise<void>>>(new Map());
 
   useEffect(() => {
     fetch("/api/ai/status")
@@ -74,6 +101,94 @@ export function AIPanel({
   }, [messages, streaming]);
 
   const selectedPdf = pdfs.find((p) => p.id === selectedPdfId) ?? null;
+
+  function patchActionItem(
+    msgId: string,
+    actionId: string,
+    updater: (item: ChatActionItem) => ChatActionItem,
+  ) {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              actions: (m.actions ?? []).map((item) =>
+                item.action.id === actionId ? updater(item) : item,
+              ),
+            }
+          : m,
+      ),
+    );
+  }
+
+  async function runAutoAction(msgId: string, action: ClientAIAction) {
+    const placeholder: ChatActionItem = { action, status: "applied", canUndo: false };
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId ? { ...m, actions: [...(m.actions ?? []), placeholder] } : m,
+      ),
+    );
+
+    try {
+      const res = await onExecuteAction(action);
+      if (res.undo) undoMapRef.current.set(action.id, res.undo);
+      patchActionItem(msgId, action.id, (item) => ({
+        ...item,
+        status: "applied",
+        detail: res.detail ?? action.summary,
+        canUndo: Boolean(res.undo),
+      }));
+    } catch (err) {
+      patchActionItem(msgId, action.id, (item) => ({
+        ...item,
+        status: "failed",
+        detail: err instanceof Error ? err.message : "No se pudo aplicar el cambio.",
+        canUndo: false,
+      }));
+    }
+  }
+
+  async function handleConfirmAction(msgId: string, actionId: string) {
+    const msg = messages.find((m) => m.id === msgId);
+    const target = msg?.actions?.find((a) => a.action.id === actionId);
+    if (!target) return;
+    try {
+      const res = await onExecuteAction(target.action);
+      if (res.undo) undoMapRef.current.set(actionId, res.undo);
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "confirmed",
+        detail: res.detail ?? item.action.summary,
+        canUndo: Boolean(res.undo),
+      }));
+    } catch (err) {
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "failed",
+        detail: err instanceof Error ? err.message : "Error al eliminar.",
+      }));
+    }
+  }
+
+  async function handleUndoAction(msgId: string, actionId: string) {
+    const undoFn = undoMapRef.current.get(actionId);
+    if (!undoFn) return;
+    try {
+      await undoFn();
+      undoMapRef.current.delete(actionId);
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "undone",
+        canUndo: false,
+      }));
+    } catch (err) {
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "failed",
+        detail: err instanceof Error ? err.message : "No se pudo deshacer.",
+      }));
+    }
+  }
 
   async function sendMessage(text: string, opts?: { action?: StudyAction; label?: string }) {
     const trimmed = text.trim();
@@ -112,6 +227,8 @@ export function AIPanel({
         action: opts?.action,
         selection: selection || undefined,
         subjectName,
+        catalog,
+        reasoning,
         note:
           includeNote && note
             ? { title: note.title, content: note.content }
@@ -131,26 +248,53 @@ export function AIPanel({
         throw new Error(errJson?.error || `Error ${res.status} del servidor.`);
       }
 
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("Respuesta vacía del servidor.");
+      let streamErr: string | null = null;
+      const finalText = await consumeAIStream(res, {
+        onText: (fullText) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, content: fullText, statusLabel: undefined } : m,
+            ),
+          );
+        },
+        onStatus: (label) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, statusLabel: label } : m)),
+          );
+        },
+        onSources: (sources: AISource[]) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, sources } : m)),
+          );
+        },
+        onAction: (action: ClientAIAction) => {
+          if (action.mode === "confirm") {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, actions: [...(m.actions ?? []), { action, status: "pending" }] }
+                  : m,
+              ),
+            );
+          } else {
+            void runAutoAction(assistantId, action);
+          }
+        },
+        onError: (msg) => {
+          streamErr = msg;
+        },
+      });
 
-      const decoder = new TextDecoder();
-      let acc = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const nextText = acc + decoder.decode(value, { stream: true });
-        acc = nextText;
-        setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, content: nextText } : m)),
-        );
+      if (streamErr) {
+        throw new Error(streamErr);
       }
-      if (!acc.trim()) {
+
+      if (!finalText.trim()) {
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId
-              ? { ...m, content: "_Sin respuesta del modelo._" }
-              : m,
+            m.id === assistantId && !(m.actions?.length)
+              ? { ...m, content: "_Sin respuesta del modelo._", statusLabel: undefined }
+              : { ...m, statusLabel: undefined },
           ),
         );
       }
@@ -159,15 +303,17 @@ export function AIPanel({
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId && !m.content
-              ? { ...m, content: "_Generación detenida._" }
-              : m,
+              ? { ...m, content: "_Generación detenida._", statusLabel: undefined }
+              : { ...m, statusLabel: undefined },
           ),
         );
       } else {
         const msg = err instanceof Error ? err.message : "Error inesperado.";
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId ? { ...m, content: msg, error: true } : m,
+            m.id === assistantId
+              ? { ...m, content: msg, error: true, statusLabel: undefined }
+              : m,
           ),
         );
       }
@@ -187,6 +333,8 @@ export function AIPanel({
     setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1500);
   }
 
+  const activeModel = reasoning === "deep" ? (status?.deepModel ?? status?.model) : status?.model;
+
   return (
     <div className="flex flex-col h-full min-h-0 bg-canvas">
       {/* Cabecera */}
@@ -194,14 +342,18 @@ export function AIPanel({
         <div className="min-w-0">
           <div className="text-[13px] font-semibold text-label truncate">Consulta documental</div>
           <div className="text-[10.5px] font-mono text-label-3 truncate">
-            {status?.configured ? `${status.label ?? "IA"} · ${status.model}` : "Clave API pendiente"}
+            {status?.configured ? `${status.label ?? "IA"} · ${activeModel}` : "Clave API pendiente"}
           </div>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
+          <ReasoningToggle value={reasoning} onChange={setReasoning} disabled={streaming} />
           {messages.length > 0 && !streaming && (
             <button
               type="button"
-              onClick={() => setMessages([])}
+              onClick={() => {
+                setMessages([]);
+                undoMapRef.current.clear();
+              }}
               title="Reiniciar consulta"
               className="rounded-md p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
             >
@@ -311,68 +463,87 @@ export function AIPanel({
         {messages.length === 0 ? (
           <div className="h-full flex items-center justify-center text-center px-5 py-8">
             <p className="text-[12.5px] text-label-3 leading-relaxed">
-              Selecciona el material de contexto o ejecuta una operación sobre el documento activo.
+              Consulta apuntes, busca información verificada en internet o pídele que cree y edite
+              asignaturas o notas directamente.
             </p>
           </div>
         ) : (
-          messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={cn(
-                "text-[13px]",
-                msg.role === "user"
-                  ? "rounded-lg bg-elevated border border-white/[0.08] px-3 py-2 text-label"
-                  : msg.error
-                    ? "rounded-lg bg-sys-red/10 border border-sys-red/25 px-3 py-2 text-sys-red"
-                    : "px-1 py-1.5 border-b border-white/[0.06] last:border-b-0",
-              )}
-            >
-              {msg.role === "user" ? (
-                <div className="whitespace-pre-wrap leading-relaxed">
-                  {msg.label ? (
-                    <span className="font-medium text-label">{msg.label}</span>
-                  ) : (
-                    msg.content
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {msg.content ? (
-                    <MarkdownRenderer content={msg.content} compact />
-                  ) : (
-                    <span className="inline-block w-1.5 h-3.5 bg-label-2 animate-pulse-soft" />
-                  )}
+          messages.map((msg, idx) => {
+            const isLastAssistant = streaming && idx === messages.length - 1 && msg.role === "assistant";
+            return (
+              <div
+                key={msg.id}
+                className={cn(
+                  "text-[13px]",
+                  msg.role === "user"
+                    ? "rounded-lg bg-elevated border border-white/[0.08] px-3 py-2 text-label"
+                    : msg.error
+                      ? "rounded-lg bg-sys-red/10 border border-sys-red/25 px-3 py-2 text-sys-red"
+                      : "px-1 py-1.5 border-b border-white/[0.06] last:border-b-0",
+                )}
+              >
+                {msg.role === "user" ? (
+                  <div className="whitespace-pre-wrap leading-relaxed">
+                    {msg.label ? (
+                      <span className="font-medium text-label">{msg.label}</span>
+                    ) : (
+                      msg.content
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {msg.content ? (
+                      <MarkdownRenderer content={msg.content} compact />
+                    ) : !msg.statusLabel && !(msg.actions?.length) ? (
+                      <span className="inline-block w-1.5 h-3.5 bg-label-2 animate-pulse-soft" />
+                    ) : null}
 
-                  {msg.content && !msg.error && !streaming && (
-                    <div className="flex items-center gap-3 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(msg.id, msg.content)}
-                        className="inline-flex items-center gap-1 text-[11px] text-label-3 hover:text-label transition-colors"
-                      >
-                        {copiedId === msg.id ? (
-                          <Check className="w-3 h-3 text-label-2" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        <span>{copiedId === msg.id ? "Copiado" : "Copiar"}</span>
-                      </button>
-                      {note && (
+                    <AIMessageExtras
+                      statusLabel={msg.statusLabel}
+                      isStreaming={isLastAssistant}
+                      actions={msg.actions}
+                      sources={msg.sources}
+                      onUndoAction={(aid) => void handleUndoAction(msg.id, aid)}
+                      onConfirmAction={(aid) => void handleConfirmAction(msg.id, aid)}
+                      onCancelAction={(aid) =>
+                        patchActionItem(msg.id, aid, (item) => ({
+                          ...item,
+                          status: "cancelled",
+                        }))
+                      }
+                    />
+
+                    {msg.content && !msg.error && !streaming && (
+                      <div className="flex items-center gap-3 pt-1">
                         <button
                           type="button"
-                          onClick={() => onAppendToNote(msg.content)}
+                          onClick={() => handleCopy(msg.id, msg.content)}
                           className="inline-flex items-center gap-1 text-[11px] text-label-3 hover:text-label transition-colors"
                         >
-                          <FilePlus2 className="w-3 h-3" />
-                          <span>Insertar en apunte</span>
+                          {copiedId === msg.id ? (
+                            <Check className="w-3 h-3 text-label-2" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedId === msg.id ? "Copiado" : "Copiar"}</span>
                         </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))
+                        {note && (
+                          <button
+                            type="button"
+                            onClick={() => onAppendToNote(msg.content)}
+                            className="inline-flex items-center gap-1 text-[11px] text-label-3 hover:text-label transition-colors"
+                          >
+                            <FilePlus2 className="w-3 h-3" />
+                            <span>Insertar en apunte</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
 
@@ -395,7 +566,7 @@ export function AIPanel({
                 void sendMessage(input);
               }
             }}
-            placeholder="Formula una consulta sobre el apunte o PDF…"
+            placeholder="Consulta, busca en la web o pide editar apuntes…"
             className="flex-1 resize-none bg-transparent text-[13px] text-label placeholder:text-label-3 focus:outline-none max-h-32"
           />
           {streaming ? (

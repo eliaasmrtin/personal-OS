@@ -17,9 +17,9 @@ import { ensureSeed } from "@/lib/seed";
 import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
 import { LocalRepository } from "@/lib/storage-local";
 import { getSupabase } from "@/lib/supabase-client";
-import type { Note, PdfDocument, Subject, SubjectInput } from "@/lib/types";
+import type { ClientAIAction, Note, PdfDocument, Subject, SubjectInput } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { AIPanel } from "./AIPanel";
+import { AIPanel, type ExecutedActionResult } from "./AIPanel";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
 import { PdfViewer } from "./PdfViewer";
 import { SubjectIcon } from "./subject-catalog";
@@ -68,19 +68,25 @@ export function StudyWorkspace() {
     return () => setFocusMode(false);
   }, [setFocusMode]);
 
-  const loadSubjectData = useCallback(async (r: Repository, subjectId: string) => {
-    const [noteList, pdfList] = await Promise.all([
-      r.listNotes(subjectId),
-      r.listPdfs(subjectId),
-    ]);
-    setNotes(noteList);
-    setPdfs(pdfList);
-    setActiveNoteId((prev) =>
-      prev && noteList.some((n) => n.id === prev) ? prev : (noteList[0]?.id ?? null),
-    );
-    setActivePdfId(null);
-    setAiPdfId((prev) => (prev && pdfList.some((p) => p.id === prev) ? prev : null));
-  }, []);
+  const loadSubjectData = useCallback(
+    async (r: Repository, subjectId: string, preferredNoteId?: string | null) => {
+      const [noteList, pdfList] = await Promise.all([
+        r.listNotes(subjectId),
+        r.listPdfs(subjectId),
+      ]);
+      setNotes(noteList);
+      setPdfs(pdfList);
+      setActiveNoteId((prev) => {
+        if (preferredNoteId && noteList.some((n) => n.id === preferredNoteId)) {
+          return preferredNoteId;
+        }
+        return prev && noteList.some((n) => n.id === prev) ? prev : (noteList[0]?.id ?? null);
+      });
+      setActivePdfId(null);
+      setAiPdfId((prev) => (prev && pdfList.some((p) => p.id === prev) ? prev : null));
+    },
+    [],
+  );
 
   const bootstrap = useCallback(
     async (activeRepo: Repository) => {
@@ -91,9 +97,17 @@ export function StudyWorkspace() {
         const list = await activeRepo.listSubjects();
         setSubjects(list);
         if (list.length > 0) {
-          const firstId = list[0].id;
-          setActiveSubjectId(firstId);
-          await loadSubjectData(activeRepo, firstId);
+          const params =
+            typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+          const requestedSubject = params?.get("subject");
+          const requestedNote = params?.get("note");
+          const targetSubject =
+            requestedSubject && list.some((s) => s.id === requestedSubject)
+              ? requestedSubject
+              : list[0].id;
+
+          setActiveSubjectId(targetSubject);
+          await loadSubjectData(activeRepo, targetSubject, requestedNote);
         } else {
           setActiveSubjectId(null);
           setNotes([]);
@@ -262,6 +276,191 @@ export function StudyWorkspace() {
     editorRef.current?.appendMarkdown(markdown);
   }, []);
 
+  const handleExecuteStudyAction = useCallback(
+    async (action: ClientAIAction): Promise<ExecutedActionResult> => {
+      if (!repo) throw new Error("Repositorio no disponible.");
+
+      if (action.kind === "study.create_subject") {
+        const p = action.payload;
+        const created = await repo.createSubject({
+          name: p.name,
+          color: p.color || "#0A84FF",
+          icon: p.icon || "book-open",
+        });
+        setSubjects((prev) => [...prev, created]);
+        setActiveSubjectId(created.id);
+
+        let createdNote: Note | null = null;
+        if (p.initialNoteTitle || p.initialNoteContent) {
+          createdNote = await repo.createNote(created.id, {
+            title: p.initialNoteTitle || `Apuntes de ${created.name}`,
+            content: p.initialNoteContent || `# ${created.name}\n\n`,
+          });
+          setNotes([createdNote]);
+          setActiveNoteId(createdNote.id);
+        } else {
+          setNotes([]);
+          setActiveNoteId(null);
+        }
+        setPdfs([]);
+        setActivePdfId(null);
+
+        return {
+          detail: `Asignatura "${created.name}" creada`,
+          undo: async () => {
+            await repo.deleteSubject(created.id);
+            setSubjects((prev) => prev.filter((s) => s.id !== created.id));
+            if (activeSubjectId && activeSubjectId !== created.id) {
+              setActiveSubjectId(activeSubjectId);
+              await loadSubjectData(repo, activeSubjectId);
+            }
+          },
+        };
+      }
+
+      if (action.kind === "study.rename_subject") {
+        const p = action.payload;
+        const needle = p.subjectIdOrName.toLowerCase();
+        const target =
+          subjects.find((s) => s.id === p.subjectIdOrName) ??
+          subjects.find((s) => s.name.toLowerCase() === needle) ??
+          subjects.find((s) => s.name.toLowerCase().includes(needle));
+        if (!target) throw new Error(`No se encontró la asignatura "${p.subjectIdOrName}".`);
+
+        const prevSnap = { name: target.name, color: target.color, icon: target.icon };
+        const updated = await repo.updateSubject(target.id, {
+          name: p.newName,
+          ...(p.color ? { color: p.color } : {}),
+          ...(p.icon ? { icon: p.icon } : {}),
+        });
+        setSubjects((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+        return {
+          detail: `Asignatura renombrada a "${updated.name}"`,
+          undo: async () => {
+            const restored = await repo.updateSubject(target.id, prevSnap);
+            setSubjects((prev) => prev.map((s) => (s.id === restored.id ? restored : s)));
+          },
+        };
+      }
+
+      if (action.kind === "study.create_note") {
+        const p = action.payload;
+        let targetSubjectId = activeSubjectId;
+        if (p.subjectIdOrName) {
+          const needle = p.subjectIdOrName.toLowerCase();
+          const match =
+            subjects.find((s) => s.id === p.subjectIdOrName) ??
+            subjects.find((s) => s.name.toLowerCase() === needle) ??
+            subjects.find((s) => s.name.toLowerCase().includes(needle));
+          if (match) targetSubjectId = match.id;
+        }
+        if (!targetSubjectId) throw new Error("No hay asignatura activa para crear el apunte.");
+
+        const created = await repo.createNote(targetSubjectId, {
+          title: p.title,
+          content: p.content,
+        });
+        if (targetSubjectId !== activeSubjectId) {
+          setActiveSubjectId(targetSubjectId);
+          await loadSubjectData(repo, targetSubjectId);
+        } else {
+          setNotes((prev) => [created, ...prev]);
+        }
+        setActiveNoteId(created.id);
+        setActivePdfId(null);
+
+        return {
+          detail: `Apunte "${created.title}" creado`,
+          undo: async () => {
+            await repo.deleteNote(created.id);
+            setNotes((prev) => prev.filter((n) => n.id !== created.id));
+            setActiveNoteId((curr) => (curr === created.id ? null : curr));
+          },
+        };
+      }
+
+      if (action.kind === "study.update_active_note") {
+        const current = notes.find((n) => n.id === activeNoteId);
+        if (!current) throw new Error("No hay ningún apunte abierto para modificar.");
+
+        const p = action.payload;
+        const prevSnap = { title: current.title, content: current.content };
+        const nextTitle = p.title ?? current.title;
+        const nextContent =
+          p.mode === "append"
+            ? `${current.content}${current.content.endsWith("\n") ? "\n" : "\n\n"}${p.content}`
+            : p.content;
+
+        if (editorRef.current && !activePdfId) {
+          editorRef.current.applyExternalUpdate({ title: nextTitle, content: nextContent });
+        } else {
+          const updated = await repo.updateNote(current.id, {
+            title: nextTitle,
+            content: nextContent,
+          });
+          setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        }
+
+        return {
+          detail: `Apunte "${nextTitle}" actualizado`,
+          undo: async () => {
+            if (editorRef.current && activeNoteId === current.id && !activePdfId) {
+              editorRef.current.applyExternalUpdate(prevSnap);
+            } else {
+              const restored = await repo.updateNote(current.id, prevSnap);
+              setNotes((prev) => prev.map((n) => (n.id === restored.id ? restored : n)));
+            }
+          },
+        };
+      }
+
+      if (action.kind === "study.delete_note") {
+        const needle = action.payload.noteIdOrTitle.toLowerCase();
+        const target =
+          notes.find((n) => n.id === action.payload.noteIdOrTitle) ??
+          notes.find((n) => n.title.toLowerCase() === needle) ??
+          notes.find((n) => n.title.toLowerCase().includes(needle));
+        if (!target) throw new Error(`No se encontró el apunte "${action.payload.noteIdOrTitle}".`);
+
+        await repo.deleteNote(target.id);
+        const remaining = notes.filter((n) => n.id !== target.id);
+        setNotes(remaining);
+        if (activeNoteId === target.id) setActiveNoteId(remaining[0]?.id ?? null);
+        return { detail: `Apunte "${target.title}" eliminado` };
+      }
+
+      if (action.kind === "study.delete_subject") {
+        const needle = action.payload.subjectIdOrName.toLowerCase();
+        const target =
+          subjects.find((s) => s.id === action.payload.subjectIdOrName) ??
+          subjects.find((s) => s.name.toLowerCase() === needle) ??
+          subjects.find((s) => s.name.toLowerCase().includes(needle));
+        if (!target) {
+          throw new Error(`No se encontró la asignatura "${action.payload.subjectIdOrName}".`);
+        }
+
+        await repo.deleteSubject(target.id);
+        const remaining = subjects.filter((s) => s.id !== target.id);
+        setSubjects(remaining);
+        if (activeSubjectId === target.id) {
+          const nextId = remaining[0]?.id ?? null;
+          setActiveSubjectId(nextId);
+          if (nextId) await loadSubjectData(repo, nextId);
+          else {
+            setNotes([]);
+            setPdfs([]);
+            setActiveNoteId(null);
+            setActivePdfId(null);
+          }
+        }
+        return { detail: `Asignatura "${target.name}" eliminada` };
+      }
+
+      throw new Error("Acción de estudio no soportada.");
+    },
+    [repo, subjects, notes, activeSubjectId, activeNoteId, activePdfId, loadSubjectData],
+  );
+
   // --- Handlers de PDFs ------------------------------------------------------
 
   async function handleUploadPdfs(fileList: FileList | File[]) {
@@ -369,6 +568,10 @@ export function StudyWorkspace() {
     <AIPanel
       repo={repo}
       subjectName={activeSubject?.name}
+      catalog={{
+        subjects: subjects.map((s) => ({ id: s.id, name: s.name })),
+        notes: notes.map((n) => ({ id: n.id, title: n.title })),
+      }}
       note={activeNote}
       pdfs={pdfs}
       selectedPdfId={aiPdfId}
@@ -376,6 +579,7 @@ export function StudyWorkspace() {
       selection={selection}
       onClearSelection={() => setSelection("")}
       onAppendToNote={handleAppendToNote}
+      onExecuteAction={handleExecuteStudyAction}
       onClose={() => {
         setRightOpen(false);
         setMobileDrawer("none");

@@ -8,6 +8,10 @@
 import type {
   Account,
   AccountInput,
+  BriefingPreferences,
+  BriefingPreferencesInput,
+  DailyBriefing,
+  DailyBriefingInput,
   Note,
   NoteInput,
   PdfDocument,
@@ -33,6 +37,7 @@ export interface Repository {
 
   // Apuntes
   listNotes(subjectId: string): Promise<Note[]>;
+  getLatestNote(): Promise<Note | null>;
   createNote(subjectId: string, input?: Partial<NoteInput>): Promise<Note>;
   updateNote(id: string, patch: Partial<NoteInput>): Promise<Note>;
   deleteNote(id: string): Promise<void>;
@@ -60,6 +65,12 @@ export interface Repository {
   createTransaction(input: TransactionInput): Promise<Transaction>;
   updateTransaction(id: string, patch: Partial<TransactionInput>): Promise<Transaction>;
   deleteTransaction(id: string): Promise<void>;
+
+  // Morning Briefing
+  getDailyBriefing(date: string): Promise<DailyBriefing | null>;
+  saveDailyBriefing(input: DailyBriefingInput): Promise<DailyBriefing>;
+  getBriefingPreferences(): Promise<BriefingPreferences>;
+  saveBriefingPreferences(input: BriefingPreferencesInput): Promise<BriefingPreferences>;
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;

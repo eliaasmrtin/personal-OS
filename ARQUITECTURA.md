@@ -25,15 +25,17 @@
 | Markdown / LaTeX | `react-markdown`, `remark-gfm`, `remark-math`, `rehype-katex`, `katex` |
 | Cotizaciones | Yahoo Finance v8/v1 (servidor, caché 30 s, refresco en vivo, búsqueda y gráficas) |
 | Datos | Supabase (Postgres + Storage + Auth) **o** IndexedDB local (fallback automático) |
-| IA | `@google/genai` (Gemini, Interactions API) tras una interfaz agnóstica |
+| Noticias RSS | Parser RSS/Atom propio en servidor (`Promise.allSettled`) + curación IA |
+| IA | Capa multi-proveedor con fallback automático: Gemini (`@google/genai`), OpenRouter, Groq y Ollama |
+| Agenda y Correo | Google Calendar API v3 + Gmail API v1 vía OAuth 2.0 (cookies `httpOnly` cifradas AES-256-GCM) |
 | PWA | `public/manifest.json` + `public/sw.js` + iconos |
 
 ## 3. Estructura de carpetas
 
 ```
 Personal OS/
-├── ARQUITECTURA.md · PLAN.md · README.md
-├── .env.example                  # Variables opcionales (Supabase, Gemini)
+├── ARQUITECTURA.md · PLAN.md · README.md · GOOGLE_OAUTH_SETUP.md
+├── .env.example                  # Variables opcionales (IA multi-proveedor, Google OAuth, Supabase)
 ├── supabase/
 │   └── schema.sql                # Tablas, RLS y bucket de Storage
 ├── public/
@@ -43,38 +45,63 @@ Personal OS/
 ├── app/
 │   ├── layout.tsx                # <html>, metadatos, viewport, AppShell
 │   ├── globals.css               # Design system (tokens, glass, prose, KaTeX)
-│   ├── page.tsx                  # Modo 1 · Briefing (placeholder Fase 3)
+│   ├── page.tsx                # Modo 1 · Morning Briefing (Fase 3, completo)
 │   ├── estudio/page.tsx          # Modo 2 · Estudio (Fase 1, completo)
 │   ├── economia/page.tsx         # Modo 3 · Economía (Fase 2, completo)
-│   ├── agenda/page.tsx           # Modo 4 · Agenda y Correo (placeholder Fase 4)
+│   ├── agenda/page.tsx           # Modo 4 · Agenda y Correo (Fase 4, completo)
 │   └── api/
 │       ├── ai/
+│       │   ├── briefing/route.ts # Debate y profundización editorial sobre noticias (Markdown + KaTeX + web)
 │       │   ├── study/route.ts    # Chat de estudio (streaming, apunte + PDF como contexto)
 │       │   ├── finance/route.ts  # Analista financiero (patrimonio + cartera + gastos + macro)
-│       │   └── status/route.ts   # ¿Hay proveedor IA configurado?
+│       │   ├── workspace/route.ts# Asistente Agenda/Correo, resumen bandeja, borradores y parseo eventos
+│       │   └── status/route.ts   # Estado de los 4 proveedores IA y último proveedor usado
+│       ├── briefing/
+│       │   └── news/route.ts     # Curación RSS multidisciplinar + síntesis IA + x-cron-secret
+│       ├── google/
+│       │   ├── auth/route.ts     # Inicio de OAuth 2.0 (access_type=offline)
+│       │   ├── callback/route.ts # Intercambio de código y cookie httpOnly cifrada AES-256-GCM
+│       │   ├── status/route.ts   # Estado OAuth y cuenta conectada
+│       │   ├── disconnect/route.ts # Revocación y cierre de sesión Google
+│       │   ├── summary/route.ts  # Eventos de hoy + correos sin leer para Morning Briefing
+│       │   ├── calendar/route.ts # GET/POST/DELETE Google Calendar v3
+│       │   └── gmail/route.ts    # GET/PATCH/POST Gmail v1 (filtros, búsqueda, leer/archivar)
 │       └── finance/
 │           ├── quotes/route.ts   # Cotizaciones en vivo + conversión EUR (caché 30 s)
 │           ├── search/route.ts   # Búsqueda de acciones, ETFs, fondos e índices
 │           └── chart/route.ts    # Series históricas y métricas (1D–5A)
 ├── components/
-│   ├── shell/                    # AppShell, Sidebar (desktop), TabBar (móvil), SW register
-│   ├── ui/                       # Primitivas: Modal, ModeHeader…
+│   ├── shell/                    # AppShell, Sidebar (desktop), TabBar (móvil), AIStatusControl, StorageBadge, SW register
+│   ├── ui/                       # Primitivas: Modal, ModeHeader, AIMessageExtras…
 │   ├── markdown/                 # MarkdownRenderer (GFM + KaTeX)
+│   ├── briefing/                 # BriefingWorkspace, BriefingAIPanel, BriefingSettingsModal, SaveToStudyModal
 │   ├── study/                    # StudyWorkspace, SubjectSidebar, NoteEditor, PdfViewer, AIPanel…
-│   └── finance/                  # FinanceWorkspace, NetWorthHeader, MacroRadar, Portfolio, Cashflow…
+│   ├── finance/                  # FinanceWorkspace, NetWorthHeader, MacroRadar, AssetExplorer…
+│   └── agenda/                   # AgendaWorkspace, CalendarSection, MailSection, EventModal, AgendaAIPanel
 └── lib/
-    ├── types.ts                  # Modelos de dominio (Estudio + Economía)
+    ├── types.ts                  # Modelos de dominio (Briefing + Estudio + Economía + Agenda + AIStreamEvent)
     ├── storage.ts                # Interfaz Repository + selección Supabase/Local
-    ├── storage-local.ts          # Implementación IndexedDB (v2: estudio + economía)
+    ├── storage-local.ts          # Implementación IndexedDB (v3: estudio + economía + briefing)
     ├── storage-supabase.ts       # Implementación Supabase (Postgres + Storage)
     ├── supabase-client.ts        # Cliente Supabase (solo si hay env vars)
+    ├── briefing-catalog.ts       # Categorías, 15 feeds RSS abiertos y plantillas de apunte
+    ├── briefing-prompts.ts       # Prompts de curación editorial y debate IA
+    ├── briefing-rss.ts           # Cosecha RSS/Atom en paralelo y fallback determinista
     ├── seed.ts                   # Datos demo Estudio
     ├── finance-seed.ts           # Datos demo Economía
     ├── finance-catalog.ts        # Categorías, radar macro, formatos EUR y CSV
-    ├── finance-quotes.ts         # Interfaz QuoteProvider + Yahoo Finance + caché 10 min
+    ├── finance-quotes.ts         # Interfaz QuoteProvider + Yahoo Finance + caché 30 s
     ├── finance-prompts.ts        # System prompt y acciones rápidas financieras
-    ├── ai.ts                     # Interfaz AIProvider + registro de proveedores
-    ├── ai-providers/gemini.ts    # Implementación Gemini (@google/genai)
+    ├── google-auth.ts            # OAuth 2.0 + cifrado AES-256-GCM en cookies httpOnly + refresh token
+    ├── google-api.ts             # Cliente REST Google Calendar v3 y Gmail v1 (texto limpio)
+    ├── google-demo.ts            # Datos de ejemplo realistas para Calendario y Gmail
+    ├── agenda-prompts.ts         # Prompts de triaje bandeja, borradores, parseo de eventos y chat
+    ├── ai.ts                     # Orquestador multi-proveedor con fallback automático + estado
+    ├── ai-client.ts              # Lector NDJSON en cliente (texto, meta, fuentes, acciones)
+    ├── ai-web-tools.ts           # Búsqueda web (News/Wiki/arXiv/Yahoo), lectura URL y mercado
+    ├── ai-action-tools.ts        # Herramientas híbridas (Estudio y Economía)
+    ├── ai-providers/gemini.ts    # Proveedor Gemini (@google/genai, PDF nativo, tools + Python + thinking)
+    ├── ai-providers/openai-compatible.ts # Proveedor OpenAI-compatible (OpenRouter, Groq, Ollama)
     ├── study-prompts.ts          # System prompt y acciones rápidas de estudio
     └── utils.ts                  # cn(), ids, fechas, descargas…
 ```
@@ -150,12 +177,27 @@ erDiagram
     date date
     text note
   }
+  DAILY_BRIEFINGS {
+    uuid id PK
+    uuid user_id FK
+    date briefing_date
+    text executive_summary
+    jsonb items
+    boolean ai_generated
+    int sources_used
+  }
+  BRIEFING_PREFERENCES {
+    uuid user_id PK
+    text[] enabled_categories
+    text[] disabled_feed_ids
+    jsonb custom_feeds
+  }
 ```
 
 - En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` con ruta
   `<user_id>/<subject_id>/<pdf_id>.pdf`. Ver `supabase/schema.sql`.
-- En **local**: base IndexedDB `personal-os` (v2) con stores `subjects`, `notes`, `pdfs`, `pdf_blobs`,
-  `accounts`, `portfolio_positions` y `transactions`.
+- En **local**: base IndexedDB `personal-os` (v3) con stores `subjects`, `notes`, `pdfs`, `pdf_blobs`,
+  `accounts`, `portfolio_positions`, `transactions`, `daily_briefings` y `briefing_preferences`.
 
 ### Interfaz del repositorio (`lib/storage.ts`)
 
@@ -168,6 +210,7 @@ interface Repository {
   deleteSubject(id: string): Promise<void>;          // borra en cascada apuntes y PDFs
 
   listNotes(subjectId: string): Promise<Note[]>;
+  getLatestNote(): Promise<Note | null>;
   createNote(subjectId: string, input?: Partial<NoteInput>): Promise<Note>;
   updateNote(id: string, patch: Partial<NoteInput>): Promise<Note>;
   deleteNote(id: string): Promise<void>;
@@ -191,6 +234,11 @@ interface Repository {
   createTransaction(input: TransactionInput): Promise<Transaction>;
   updateTransaction(id: string, patch: Partial<TransactionInput>): Promise<Transaction>;
   deleteTransaction(id: string): Promise<void>;
+
+  getDailyBriefing(date: string): Promise<DailyBriefing | null>;
+  saveDailyBriefing(input: DailyBriefingInput): Promise<DailyBriefing>;
+  getBriefingPreferences(): Promise<BriefingPreferences>;
+  saveBriefingPreferences(input: BriefingPreferencesInput): Promise<BriefingPreferences>;
 }
 ```
 
@@ -204,6 +252,7 @@ interface Repository {
 interface AIProvider {
   readonly id: string;               // "gemini" | "openai" | "anthropic" | "ollama"
   readonly model: string;
+  readonly deepModel?: string;
   isConfigured(): boolean;
   streamChat(req: AIChatRequest): AsyncIterable<string>;   // trozos de texto
 }
@@ -215,11 +264,11 @@ interface AIChatRequest {
 }
 ```
 
-- `getAIProvider()` lee `AI_PROVIDER` (por defecto `gemini`) y devuelve la implementación registrada.
-- **Gemini** (`lib/ai-providers/gemini.ts`): `@google/genai` → `client.interactions.create({ stream: true })`,
-  modelo configurable con `GEMINI_MODEL` (por defecto `gemini-3.8-flash`). Los PDFs se envían como contenido
-  `document` en base64; el historial se aplana en el turno de usuario (sin estado en servidor, `store: false`).
-- Añadir un proveedor nuevo = crear `lib/ai-providers/<id>.ts` que implemente `AIProvider` y registrarlo.
+- `getAIProvider()` devuelve un `MultiAIProvider` que encadena automáticamente los proveedores configurados en orden de prioridad: **Gemini** → **OpenRouter** → **Groq** → **Ollama** (priorizando siempre Gemini cuando la petición adjunta un PDF). Si un proveedor carece de clave, devuelve `429` o falla antes de emitir texto, salta automáticamente al siguiente configurado.
+- **Gemini** (`lib/ai-providers/gemini.ts`): `@google/genai` → `client.interactions.create`, enrutado híbrido (`Rápido` → `GEMINI_MODEL` `gemini-3.8-flash`; `Profundo` → `GEMINI_DEEP_MODEL` `gemini-4-hydrogen` con fallback automático por cuota `429`), herramientas, ejecución de código Python (`code_execution`) y salida estructurada JSON (`response_format`).
+- **OpenAI-compatible** (`lib/ai-providers/openai-compatible.ts`): implementa `OpenRouter` (`openrouter/free`), `Groq` (`openai/gpt-oss-120b`) y `Ollama` local con streaming SSE, salida JSON y bucle de herramientas con fallback automático.
+- Las respuestas fluyen en NDJSON (`AIStreamEvent`) combinando estado en vivo, metadatos del proveedor usado (`meta`), citas verificadas y tarjetas de acción híbrida.
+- En el shell (`components/shell/AIStatusControl.tsx`) un indicador discreto abre un modal con el estado de los 4 proveedores (verde/gris, sin claves) y qué proveedor respondió al último mensaje.
 
 ### Flujo `/api/ai/study`
 
@@ -240,14 +289,26 @@ sequenceDiagram
 
 | Variable | Obligatoria | Uso |
 |---|---|---|
-| `GEMINI_API_KEY` | No (sin ella la IA queda desactivada con aviso) | Proveedor IA por defecto |
-| `GEMINI_MODEL` | No | Por defecto `gemini-3.8-flash` |
-| `AI_PROVIDER` | No | `gemini` (por defecto) |
+| `AI_PROVIDER` | No | Proveedor preferido (`gemini` por defecto; PDFs priorizan siempre `gemini`) |
+| `GEMINI_API_KEY` | No | Proveedor 1 (soporte nativo de PDFs) |
+| `GEMINI_MODEL` | No | Modelo modo `Rápido` y curación Briefing (por defecto `gemini-3.8-flash`) |
+| `GEMINI_DEEP_MODEL` | No | Modelo modo `Profundo` (por defecto `gemini-4-hydrogen`) |
+| `OPENROUTER_API_KEY` | No | Proveedor 2 fallback gratuito (OpenRouter) |
+| `OPENROUTER_MODEL` | No | Modelo OpenRouter (por defecto `openrouter/free`) |
+| `GROQ_API_KEY` | No | Proveedor 3 fallback rápido (Groq) |
+| `GROQ_MODEL` | No | Modelo Groq (por defecto `openai/gpt-oss-120b`) |
+| `OLLAMA_BASE_URL` | No | Proveedor 4 opcional local (p. ej. `http://localhost:11434`) |
+| `OLLAMA_MODEL` | No | Modelo Ollama (por defecto `llama3.2`) |
+| `GOOGLE_CLIENT_ID` | No | ID cliente OAuth 2.0 para Google Calendar y Gmail |
+| `GOOGLE_CLIENT_SECRET` | No | Secreto OAuth 2.0 de Google |
+| `GOOGLE_REDIRECT_URI` | No | URI callback (`http://localhost:3000/api/google/callback` por defecto) |
+| `GOOGLE_TOKEN_SECRET` | No | Clave de cifrado AES-256-GCM para cookies `httpOnly` de Google |
 | `NEXT_PUBLIC_SUPABASE_URL` | No | Activa el repositorio Supabase |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | No | Activa el repositorio Supabase |
+| `CRON_SECRET` | No | Autoriza peticiones automatizadas (`x-cron-secret`) a `/api/briefing/news` |
 
 ## 8. Extensión en fases futuras
 
 - **Economía (F2 — implementado)**: `lib/finance-quotes.ts` (tras interfaz `QuoteProvider` con caché de 30 s, búsqueda y gráficas multi-rango `1D`–`5A`), `/api/finance/quotes`, `/api/finance/search`, `/api/finance/chart`, `/api/ai/finance`, exportación CSV patrimonial completa y tablas `accounts`, `portfolio_positions` y `transactions`.
-- **Briefing (F3)**: `/api/ai/briefing` reutiliza `AIProvider` (+ grounding con búsqueda) y cachea el briefing diario.
-- **Agenda (F4)**: OAuth Google (Supabase Auth provider) + `lib/google/*` para Gmail y Calendar.
+- **Briefing (F3 — implementado)**: `/api/briefing/news` (cosecha paralela de RSS abiertos + curación IA con fallback automático y soporte `CRON_SECRET`), `/api/ai/briefing` (panel de profundización con web search, lectura de artículo y KaTeX), integración directa con Economía y Estudio, y tablas `daily_briefings` y `briefing_preferences`.
+- **Agenda y Correo (F4 — implementado)**: OAuth 2.0 Google con cookies `httpOnly` cifradas AES-256-GCM (`/api/google/*`), `lib/google-auth.ts`, `lib/google-api.ts`, Modo Demo elegante (`lib/google-demo.ts`), vistas Agenda/Semana/Mes, creación rápida y por texto natural IA, bandeja Gmail limpia con resumen ejecutivo 30 s y borradores IA (`/api/ai/workspace`), y tarjeta en tiempo real en Morning Briefing.

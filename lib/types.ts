@@ -34,6 +34,21 @@ export interface PdfDocument {
 
 export type ChatRole = "user" | "assistant";
 
+export type AIReasoningMode = "fast" | "deep";
+
+export interface AISource {
+  title: string;
+  url: string;
+  publisher?: string;
+}
+
+export interface ChatActionItem {
+  action: ClientAIAction;
+  status: "applied" | "pending" | "confirmed" | "cancelled" | "undone" | "failed";
+  detail?: string;
+  canUndo?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
@@ -41,6 +56,9 @@ export interface ChatMessage {
   /** Etiqueta corta mostrada en la burbuja cuando el mensaje viene de una acción rápida. */
   label?: string;
   error?: boolean;
+  sources?: AISource[];
+  actions?: ChatActionItem[];
+  statusLabel?: string;
 }
 
 export type StudyAction = "summarize" | "explain_formula" | "exam_questions" | "improve_latex";
@@ -53,6 +71,11 @@ export interface StudyRequestBody {
   note?: { title: string; content: string } | null;
   pdf?: { name: string; base64: string } | null;
   subjectName?: string;
+  reasoning?: AIReasoningMode;
+  catalog?: {
+    subjects: { id: string; name: string }[];
+    notes: { id: string; title: string }[];
+  };
 }
 
 // -----------------------------------------------------------------------------
@@ -153,6 +176,260 @@ export interface FinanceAIRequestBody {
   messages: { role: ChatRole; content: string }[];
   action?: FinanceAction;
   summary: string;
+  reasoning?: AIReasoningMode;
+}
+
+// -----------------------------------------------------------------------------
+// Acciones híbridas y eventos de streaming de la IA
+// -----------------------------------------------------------------------------
+
+export type ClientAIAction =
+  | {
+      id: string;
+      domain: "finance";
+      mode: "auto";
+      summary: string;
+      kind: "finance.create_transaction";
+      payload: {
+        type: TransactionType;
+        amount: number;
+        category: TransactionCategory;
+        date: string;
+        accountNameOrId?: string;
+        note?: string;
+        updateAccountBalance?: boolean;
+      };
+    }
+  | {
+      id: string;
+      domain: "finance";
+      mode: "auto";
+      summary: string;
+      kind: "finance.update_transaction";
+      payload: {
+        transactionId: string;
+        type?: TransactionType;
+        amount?: number;
+        category?: TransactionCategory;
+        date?: string;
+        note?: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "finance";
+      mode: "auto";
+      summary: string;
+      kind: "finance.upsert_account";
+      payload: {
+        accountId?: string;
+        name: string;
+        type?: AccountType;
+        balance: number;
+      };
+    }
+  | {
+      id: string;
+      domain: "finance";
+      mode: "auto";
+      summary: string;
+      kind: "finance.upsert_position";
+      payload: {
+        positionId?: string;
+        ticker: string;
+        name?: string;
+        category?: AssetCategory;
+        shares: number;
+        avgBuyPriceEur: number;
+      };
+    }
+  | {
+      id: string;
+      domain: "finance";
+      mode: "confirm";
+      summary: string;
+      kind: "finance.delete_transaction";
+      payload: { transactionId: string };
+    }
+  | {
+      id: string;
+      domain: "finance";
+      mode: "confirm";
+      summary: string;
+      kind: "finance.delete_position";
+      payload: { positionIdOrTicker: string };
+    }
+  | {
+      id: string;
+      domain: "finance";
+      mode: "confirm";
+      summary: string;
+      kind: "finance.delete_account";
+      payload: { accountIdOrName: string };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.create_subject";
+      payload: {
+        name: string;
+        color?: string;
+        icon?: string;
+        initialNoteTitle?: string;
+        initialNoteContent?: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.rename_subject";
+      payload: {
+        subjectIdOrName: string;
+        newName: string;
+        color?: string;
+        icon?: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.create_note";
+      payload: {
+        subjectIdOrName?: string;
+        title: string;
+        content: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.update_active_note";
+      payload: {
+        title?: string;
+        mode: "replace" | "append";
+        content: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "confirm";
+      summary: string;
+      kind: "study.delete_note";
+      payload: { noteIdOrTitle: string };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "confirm";
+      summary: string;
+      kind: "study.delete_subject";
+      payload: { subjectIdOrName: string };
+    }
+  | {
+      id: string;
+      domain: "workspace";
+      mode: "auto";
+      summary: string;
+      kind: "workspace.create_event";
+      payload: CalendarEventInput;
+    }
+  | {
+      id: string;
+      domain: "workspace";
+      mode: "auto";
+      summary: string;
+      kind: "workspace.update_event";
+      payload: {
+        eventIdOrTitle: string;
+        title?: string;
+        date?: string;
+        startTime?: string;
+        endTime?: string;
+        allDay?: boolean;
+        location?: string;
+        description?: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "workspace";
+      mode: "confirm";
+      summary: string;
+      kind: "workspace.delete_event";
+      payload: { eventIdOrTitle: string; eventDate?: string };
+    }
+  | {
+      id: string;
+      domain: "workspace";
+      mode: "confirm";
+      summary: string;
+      kind: "workspace.send_email";
+      payload: SendEmailInput;
+    }
+  | {
+      id: string;
+      domain: "workspace";
+      mode: "confirm";
+      summary: string;
+      kind: "workspace.delete_email";
+      payload: { emailIdOrSubject: string };
+    };
+
+export type AIStreamEvent =
+  | { type: "status"; label: string }
+  | {
+      type: "meta";
+      providerId: AIProviderId;
+      providerLabel: string;
+      model: string;
+      fallbackFrom?: string;
+    }
+  | { type: "text"; delta: string }
+  | { type: "sources"; sources: AISource[] }
+  | { type: "action"; action: ClientAIAction }
+  | { type: "error"; message: string };
+
+// -----------------------------------------------------------------------------
+// Proveedores de IA Multi-Proveedor
+// -----------------------------------------------------------------------------
+
+export type AIProviderId = "gemini" | "openrouter" | "groq" | "ollama";
+
+export interface AIProviderStatusItem {
+  id: AIProviderId;
+  label: string;
+  model: string;
+  configured: boolean;
+  supportsPdf: boolean;
+  priority: number;
+}
+
+export interface AILastUsedInfo {
+  providerId: AIProviderId;
+  providerLabel: string;
+  model: string;
+  timestamp: string;
+  fallbackFrom?: string;
+}
+
+export interface AIStatusResponse {
+  configured: boolean;
+  provider?: AIProviderId;
+  label?: string;
+  model?: string;
+  deepModel?: string;
+  providers: AIProviderStatusItem[];
+  lastUsed: AILastUsedInfo | null;
+  error?: string;
 }
 
 export interface AssetSearchResult {
@@ -193,4 +470,160 @@ export interface AssetDetail {
   dailyNavNote?: boolean;
   points: AssetChartPoint[];
   updatedAt: string;
+}
+
+// -----------------------------------------------------------------------------
+// Fase 3 · Morning Briefing
+// -----------------------------------------------------------------------------
+
+export type BriefingCategory =
+  | "Geopolítica"
+  | "Política"
+  | "Economía"
+  | "Tecnología"
+  | "Ciencia"
+  | "Matemáticas"
+  | "Filosofía";
+
+export interface BriefingFeedSource {
+  id: string;
+  name: string;
+  url: string;
+  category: BriefingCategory;
+  builtIn?: boolean;
+  enabled?: boolean;
+}
+
+export interface BriefingNewsItem {
+  id: string;
+  titulo: string;
+  categoria: BriefingCategory;
+  resumen: string;
+  ideaClave: string;
+  fuente: string;
+  urlOriginal: string;
+  fechaPublicacion: string;
+}
+
+export interface DailyBriefing {
+  id: string;
+  /** Formato YYYY-MM-DD (local) */
+  date: string;
+  executiveSummary: string;
+  items: BriefingNewsItem[];
+  aiGenerated: boolean;
+  model?: string;
+  notice?: string;
+  sourcesUsed: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DailyBriefingInput = Omit<DailyBriefing, "id" | "createdAt" | "updatedAt">;
+
+export interface BriefingPreferences {
+  enabledCategories: BriefingCategory[];
+  disabledFeedIds: string[];
+  customFeeds: BriefingFeedSource[];
+  updatedAt: string;
+}
+
+export type BriefingPreferencesInput = Omit<BriefingPreferences, "updatedAt">;
+
+export type BriefingQuickAction = "context" | "implications" | "critical" | "formal";
+
+export interface BriefingAIRequestBody {
+  messages: { role: ChatRole; content: string }[];
+  action?: BriefingQuickAction;
+  newsItem?: BriefingNewsItem | null;
+  allItems?: BriefingNewsItem[];
+  executiveSummary?: string;
+  reasoning?: AIReasoningMode;
+}
+
+// -----------------------------------------------------------------------------
+// Fase 4 · Agenda y Correo (Google Calendar + Gmail)
+// -----------------------------------------------------------------------------
+
+export type CalendarViewMode = "agenda" | "week" | "month";
+
+export interface CalendarEventItem {
+  id: string;
+  title: string;
+  description: string;
+  location: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  color: string;
+  colorId?: string;
+  meetLink?: string;
+  htmlLink?: string;
+  status?: string;
+}
+
+export interface CalendarEventInput {
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  allDay?: boolean;
+  location?: string;
+  description?: string;
+  colorId?: string;
+}
+
+export interface SendEmailInput {
+  to: string;
+  subject: string;
+  body: string;
+  threadId?: string;
+}
+
+export type MailFilter = "priority" | "unread" | "all";
+
+export interface EmailMessageItem {
+  id: string;
+  threadId: string;
+  fromName: string;
+  fromEmail: string;
+  to: string;
+  subject: string;
+  snippet: string;
+  bodyText: string;
+  date: string;
+  unread: boolean;
+  important: boolean;
+  starred: boolean;
+  labels: string[];
+  gmailUrl: string;
+}
+
+export interface GoogleConnectionStatus {
+  oauthConfigured: boolean;
+  connected: boolean;
+  email: string | null;
+}
+
+export interface GoogleSummaryResponse {
+  oauthConfigured: boolean;
+  connected: boolean;
+  email: string | null;
+  todayEvents: CalendarEventItem[];
+  unreadCount: number;
+}
+
+export type WorkspaceQuickAction = "free_slots" | "urgent_emails" | "extract_deadlines";
+
+export interface WorkspaceAIRequestBody {
+  mode?: "chat" | "inbox_summary" | "draft_reply" | "parse_event";
+  messages?: { role: ChatRole; content: string }[];
+  action?: WorkspaceQuickAction;
+  events?: CalendarEventItem[];
+  emails?: EmailMessageItem[];
+  focusedEmail?: EmailMessageItem | null;
+  replyInstruction?: string;
+  naturalText?: string;
+  timeZone?: string;
+  reasoning?: AIReasoningMode;
 }

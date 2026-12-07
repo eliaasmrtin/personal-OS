@@ -1,0 +1,309 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import {
+  ArrowRight,
+  CalendarDays,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
+import { Modal } from "@/components/ui/Modal";
+import { AI_LAST_USED_EVENT, AI_LAST_USED_STORAGE_KEY } from "@/lib/ai-client";
+import type {
+  AILastUsedInfo,
+  AIStatusResponse,
+  GoogleConnectionStatus,
+} from "@/lib/types";
+import { cn, formatRelative } from "@/lib/utils";
+
+interface AIStatusControlProps {
+  variant: "sidebar" | "mobile";
+  collapsed?: boolean;
+}
+
+const DEFAULT_AI_STATUS: AIStatusResponse = {
+  configured: false,
+  providers: [
+    { id: "gemini", label: "Google Gemini", model: "gemini-3.8-flash", configured: false, supportsPdf: true, priority: 1 },
+    { id: "openrouter", label: "OpenRouter", model: "openrouter/free", configured: false, supportsPdf: false, priority: 2 },
+    { id: "groq", label: "Groq", model: "openai/gpt-oss-120b", configured: false, supportsPdf: false, priority: 3 },
+    { id: "ollama", label: "Ollama (local)", model: "llama3.2", configured: false, supportsPdf: false, priority: 4 },
+  ],
+  lastUsed: null,
+};
+
+export function AIStatusControl({ variant, collapsed = false }: AIStatusControlProps) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AIStatusResponse>(DEFAULT_AI_STATUS);
+  const [googleStatus, setGoogleStatus] = useState<GoogleConnectionStatus | null>(null);
+  const [clientLastUsed, setClientLastUsed] = useState<AILastUsedInfo | null>(null);
+
+  const fetchStatus = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [aiRes, gRes] = await Promise.all([
+        fetch("/api/ai/status", { cache: "no-store" }),
+        fetch("/api/google/status", { cache: "no-store" }).catch(() => null),
+      ]);
+      if (aiRes.ok) {
+        const data = (await aiRes.json()) as AIStatusResponse;
+        setAiStatus(data);
+      }
+      if (gRes && gRes.ok) {
+        const gData = (await gRes.json()) as GoogleConnectionStatus;
+        setGoogleStatus(gData);
+      }
+    } catch {
+      // keep existing state
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function init() {
+      try {
+        const raw = window.localStorage.getItem(AI_LAST_USED_STORAGE_KEY);
+        if (raw && active) {
+          setClientLastUsed(JSON.parse(raw) as AILastUsedInfo);
+        }
+      } catch {
+        // ignore
+      }
+      if (active) {
+        await fetchStatus();
+      }
+    }
+
+    void init();
+
+    const onLastUsed = (e: Event) => {
+      const detail = (e as CustomEvent<AILastUsedInfo>).detail;
+      if (detail) setClientLastUsed(detail);
+    };
+
+    window.addEventListener(AI_LAST_USED_EVENT, onLastUsed);
+    return () => {
+      active = false;
+      window.removeEventListener(AI_LAST_USED_EVENT, onLastUsed);
+    };
+  }, [fetchStatus]);
+
+  function handleOpen() {
+    setOpen(true);
+    void fetchStatus();
+  }
+
+  const effectiveLastUsed = (() => {
+    const server = aiStatus.lastUsed;
+    const local = clientLastUsed;
+    if (server && local) {
+      return new Date(server.timestamp).getTime() >= new Date(local.timestamp).getTime()
+        ? server
+        : local;
+    }
+    return server ?? local ?? null;
+  })();
+
+  const configuredCount = aiStatus.providers.filter((p) => p.configured).length;
+
+  return (
+    <>
+      {variant === "sidebar" ? (
+        <button
+          type="button"
+          onClick={handleOpen}
+          title={
+            aiStatus.configured
+              ? `IA conectada (${configuredCount} proveedor${configuredCount === 1 ? "" : "es"})`
+              : "Estado de proveedores de IA y Google"
+          }
+          className={cn(
+            "w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12px] text-label-2 hover:text-label hover:bg-white/[0.05] transition-colors",
+            collapsed && "justify-center px-0",
+          )}
+        >
+          <span className="relative flex items-center justify-center shrink-0">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-label-3" />
+            <span
+              className={cn(
+                "absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ring-2 ring-canvas",
+                aiStatus.configured ? "bg-sys-green" : "bg-label-3",
+              )}
+            />
+          </span>
+          {!collapsed && (
+            <span className="flex-1 flex items-center justify-between gap-2 min-w-0">
+              <span className="truncate">Estado IA</span>
+              {effectiveLastUsed && (
+                <span className="text-[10px] font-mono text-label-3 truncate max-w-[78px]">
+                  {effectiveLastUsed.providerLabel}
+                </span>
+              )}
+            </span>
+          )}
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={handleOpen}
+          aria-label="Ajustes y estado de IA"
+          className="flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium text-label-3 active:text-label-2 transition-colors"
+        >
+          <span className="relative">
+            <SlidersHorizontal className="w-5 h-5" strokeWidth={1.7} />
+            <span
+              className={cn(
+                "absolute -top-0.5 -right-1 w-2 h-2 rounded-full ring-2 ring-canvas",
+                aiStatus.configured ? "bg-sys-green" : "bg-label-3",
+              )}
+            />
+          </span>
+          <span>Estado</span>
+        </button>
+      )}
+
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Estado del sistema y IA"
+        subtitle="Proveedores configurados en .env.local (sin exponer claves) y última respuesta."
+      >
+        <div className="space-y-4">
+          {/* Último proveedor que respondió */}
+          <div className="rounded-xl bg-surface border border-white/[0.07] p-3.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.1em] text-label-3">
+                <Sparkles className="w-3.5 h-3.5 text-accent" />
+                <span>Último mensaje respondido por</span>
+              </span>
+              {effectiveLastUsed && (
+                <span className="text-[11px] font-mono text-label-3">
+                  {formatRelative(effectiveLastUsed.timestamp)}
+                </span>
+              )}
+            </div>
+
+            {effectiveLastUsed ? (
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-[13.5px] font-medium text-label">
+                  <span className="w-2 h-2 rounded-full bg-sys-green shrink-0" />
+                  <span>{effectiveLastUsed.providerLabel}</span>
+                  <span className="text-[11.5px] font-mono text-label-3 truncate">
+                    · {effectiveLastUsed.model}
+                  </span>
+                </div>
+                {effectiveLastUsed.fallbackFrom && (
+                  <p className="text-[11.5px] text-sys-orange">
+                    Fallback automático tras fallo/límite en {effectiveLastUsed.fallbackFrom}.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-[12.5px] text-label-3">
+                Todavía no se ha enviado ninguna consulta en esta sesión.
+              </p>
+            )}
+          </div>
+
+          {/* Lista de proveedores en orden de fallback */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-mono uppercase tracking-[0.1em] text-label-3">
+                Proveedores de IA (prioridad)
+              </span>
+              <button
+                type="button"
+                onClick={() => void fetchStatus()}
+                disabled={loading}
+                className="inline-flex items-center gap-1 text-[11px] text-label-3 hover:text-label transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={cn("w-3 h-3", loading && "animate-spin")} />
+                <span>Actualizar</span>
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-surface border border-white/[0.07] divide-y divide-white/[0.06] overflow-hidden">
+              {aiStatus.providers.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={cn(
+                        "w-2 h-2 rounded-full shrink-0",
+                        p.configured ? "bg-sys-green" : "bg-label-4",
+                      )}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[13px] font-medium text-label truncate">
+                          {p.label}
+                        </span>
+                        {p.supportsPdf && (
+                          <span className="rounded px-1.5 py-0.5 text-[10px] font-mono bg-accent/15 text-accent">
+                            PDF nativo
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-label-3 truncate">{p.model}</div>
+                    </div>
+                  </div>
+
+                  <span
+                    className={cn(
+                      "text-[11px] font-mono shrink-0",
+                      p.configured ? "text-sys-green" : "text-label-3",
+                    )}
+                  >
+                    {p.configured ? "Conectado" : "Sin clave"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Estado Google Calendar + Gmail */}
+          <div className="rounded-xl bg-surface border border-white/[0.07] px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={cn(
+                  "w-2 h-2 rounded-full shrink-0",
+                  googleStatus?.connected ? "bg-sys-green" : "bg-label-4",
+                )}
+              />
+              <CalendarDays className="w-3.5 h-3.5 text-label-3 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-label truncate">
+                  Google (Calendar + Gmail)
+                </div>
+                <div className="text-[11px] text-label-3 truncate">
+                  {googleStatus?.connected
+                    ? googleStatus.email || "Sesión conectada"
+                    : googleStatus?.oauthConfigured
+                      ? "OAuth listo · pendiente de conectar"
+                      : "Modo Demo activo (sin credenciales OAuth)"}
+                </div>
+              </div>
+            </div>
+
+            <Link
+              href="/agenda"
+              onClick={() => setOpen(false)}
+              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:text-accent-hover shrink-0"
+            >
+              <span>Abrir</span>
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+        </div>
+      </Modal>
+    </>
+  );
+}

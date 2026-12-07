@@ -19,8 +19,11 @@ import {
   YAxis,
 } from "recharts";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
+import { AIMessageExtras } from "@/components/ui/AIMessageExtras";
+import { consumeAIStream } from "@/lib/ai-client";
 import { formatEur, formatNativePrice, formatPct } from "@/lib/finance-catalog";
 import type {
+  AISource,
   AssetChartPoint,
   AssetDetail,
   AssetSearchResult,
@@ -117,6 +120,8 @@ export function AssetExplorer({
     symbol: string;
     content: string;
     error: boolean;
+    statusLabel?: string;
+    sources?: AISource[];
   } | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -255,18 +260,26 @@ export function AssetExplorer({
         throw new Error(errJson?.error || `Error ${res.status} del servidor.`);
       }
 
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("Respuesta vacía del servidor.");
-
-      const decoder = new TextDecoder();
-      let acc = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const nextText = acc + decoder.decode(value, { stream: true });
-        acc = nextText;
-        setAnalysis({ symbol: detail.symbol, content: nextText, error: false });
-      }
+      let streamErr: string | null = null;
+      await consumeAIStream(res, {
+        onText: (fullText) => {
+          setAnalysis((prev) =>
+            prev
+              ? { ...prev, content: fullText, statusLabel: undefined, error: false }
+              : { symbol: detail.symbol, content: fullText, error: false },
+          );
+        },
+        onStatus: (label) => {
+          setAnalysis((prev) => (prev ? { ...prev, statusLabel: label } : prev));
+        },
+        onSources: (sources) => {
+          setAnalysis((prev) => (prev ? { ...prev, sources } : prev));
+        },
+        onError: (msg) => {
+          streamErr = msg;
+        },
+      });
+      if (streamErr) throw new Error(streamErr);
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
         setAnalysis({
@@ -669,13 +682,22 @@ export function AssetExplorer({
                 </div>
                 {analysis.error ? (
                   <p className="text-[13px] text-sys-red">{analysis.content}</p>
-                ) : analysis.content ? (
-                  <MarkdownRenderer content={analysis.content} compact />
                 ) : (
-                  <div className="flex items-center gap-2 text-[12.5px] text-label-2">
-                    <LoaderCircle className="w-3.5 h-3.5 animate-spin text-accent" />
-                    <span>Generando análisis de {analysis.symbol}…</span>
-                  </div>
+                  <>
+                    {analysis.content ? (
+                      <MarkdownRenderer content={analysis.content} compact />
+                    ) : !analysis.statusLabel ? (
+                      <div className="flex items-center gap-2 text-[12.5px] text-label-2">
+                        <LoaderCircle className="w-3.5 h-3.5 animate-spin text-accent" />
+                        <span>Generando análisis de {analysis.symbol}…</span>
+                      </div>
+                    ) : null}
+                    <AIMessageExtras
+                      statusLabel={analysis.statusLabel}
+                      isStreaming={analyzing}
+                      sources={analysis.sources}
+                    />
+                  </>
                 )}
               </div>
             )}

@@ -27,6 +27,7 @@ import { getSupabase } from "@/lib/supabase-client";
 import type {
   Account,
   AccountInput,
+  ClientAIAction,
   PortfolioPosition,
   PortfolioPositionInput,
   QuotesResponse,
@@ -36,7 +37,7 @@ import type {
 import { cn, downloadText } from "@/lib/utils";
 import { AssetExplorer } from "./AssetExplorer";
 import { CashflowSection } from "./CashflowSection";
-import { FinanceAIPanel } from "./FinanceAIPanel";
+import { FinanceAIPanel, type FinanceActionResult } from "./FinanceAIPanel";
 import { MacroRadar } from "./MacroRadar";
 import { NetWorthHeader } from "./NetWorthHeader";
 import { PortfolioSection } from "./PortfolioSection";
@@ -305,7 +306,7 @@ export function FinanceWorkspace() {
       return {
         val,
         cost,
-        line: `- ${p.ticker} (${p.name}) | Cat: ${ASSET_CATEGORY_MAP[p.category].label} | ${p.shares} part. | Valor: ${formatEur(val)} | P&L: ${formatEur(pnl, { signed: true })} (${formatPct(pnlPct, { signed: true })}) | Var. día: ${q ? formatPct(q.changePercent, { signed: true }) : "N/D"}`,
+        line: `- [id=${p.id}] ${p.ticker} (${p.name}) | Cat: ${ASSET_CATEGORY_MAP[p.category].label} | ${p.shares} part. | P.medio ${formatEur(p.avgBuyPriceEur)} | Valor: ${formatEur(val)} | P&L: ${formatEur(pnl, { signed: true })} (${formatPct(pnlPct, { signed: true })}) | Var. día: ${q ? formatPct(q.changePercent, { signed: true }) : "N/D"}`,
       };
     });
     const portfolioVal = posEnriched.reduce((s, r) => s + r.val, 0);
@@ -336,7 +337,7 @@ export function FinanceWorkspace() {
       "",
       "CUENTAS:",
       ...(accounts.length
-        ? accounts.map((a) => `- ${a.name} (${a.type}): ${formatEur(a.balance)}`)
+        ? accounts.map((a) => `- [id=${a.id}] ${a.name} (${a.type}): ${formatEur(a.balance)}`)
         : ["- Sin cuentas"]),
       "",
       "CARTERA DE INVERSIÓN:",
@@ -349,16 +350,242 @@ export function FinanceWorkspace() {
         : ["- Sin gastos registrados"]),
       "Últimos movimientos del mes:",
       ...monthTxs
-        .slice(0, 15)
+        .slice(0, 20)
         .map(
           (t) =>
-            `- ${t.date} | ${t.type === "income" ? "+" : "-"}${formatEur(t.amount)} | ${t.category}${t.note ? ` · ${t.note}` : ""}`,
+            `- [id=${t.id}] ${t.date} | ${t.type === "income" ? "+" : "-"}${formatEur(t.amount)} | ${t.category}${t.note ? ` · ${t.note}` : ""}`,
         ),
       "",
       "RADAR MACRO:",
       ...radarLines,
     ].join("\n");
   }, [accounts, positions, transactions, quotesData]);
+
+  const handleExecuteFinanceAction = useCallback(
+    async (action: ClientAIAction): Promise<FinanceActionResult> => {
+      if (!repo) throw new Error("Repositorio no disponible.");
+
+      const findAccount = (needle?: string) => {
+        if (!needle) return accounts[0] ?? null;
+        const low = needle.toLowerCase();
+        return (
+          accounts.find((a) => a.id === needle) ??
+          accounts.find((a) => a.name.toLowerCase() === low) ??
+          accounts.find((a) => a.name.toLowerCase().includes(low)) ??
+          null
+        );
+      };
+
+      if (action.kind === "finance.create_transaction") {
+        const p = action.payload;
+        const acc = findAccount(p.accountNameOrId);
+        const created = await repo.createTransaction({
+          accountId: acc?.id ?? null,
+          type: p.type,
+          amount: p.amount,
+          category: p.category,
+          date: p.date,
+          note: p.note ?? "",
+        });
+        setTransactions((prev) =>
+          [created, ...prev].sort(
+            (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
+          ),
+        );
+
+        let prevBalance: number | null = null;
+        if (p.updateAccountBalance !== false && acc) {
+          prevBalance = acc.balance;
+          const delta = p.type === "income" ? p.amount : -p.amount;
+          const nextBalance = Math.round((acc.balance + delta) * 100) / 100;
+          const updatedAcc = await repo.updateAccount(acc.id, { balance: nextBalance });
+          setAccounts((prev) => prev.map((a) => (a.id === updatedAcc.id ? updatedAcc : a)));
+        }
+
+        return {
+          detail: action.summary,
+          undo: async () => {
+            await repo.deleteTransaction(created.id);
+            setTransactions((prev) => prev.filter((t) => t.id !== created.id));
+            if (prevBalance !== null && acc) {
+              const restoredAcc = await repo.updateAccount(acc.id, { balance: prevBalance });
+              setAccounts((prev) => prev.map((a) => (a.id === restoredAcc.id ? restoredAcc : a)));
+            }
+          },
+        };
+      }
+
+      if (action.kind === "finance.update_transaction") {
+        const p = action.payload;
+        const existing = transactions.find((t) => t.id === p.transactionId);
+        if (!existing) throw new Error(`Movimiento ${p.transactionId} no encontrado.`);
+        const prevSnap: Partial<TransactionInput> = {
+          type: existing.type,
+          amount: existing.amount,
+          category: existing.category,
+          date: existing.date,
+          note: existing.note,
+        };
+        const updated = await repo.updateTransaction(existing.id, {
+          ...(p.type ? { type: p.type } : {}),
+          ...(p.amount !== undefined ? { amount: p.amount } : {}),
+          ...(p.category ? { category: p.category } : {}),
+          ...(p.date ? { date: p.date } : {}),
+          ...(p.note !== undefined ? { note: p.note } : {}),
+        });
+        setTransactions((prev) =>
+          prev
+            .map((t) => (t.id === updated.id ? updated : t))
+            .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
+        );
+        return {
+          detail: `Movimiento actualizado (${formatEur(updated.amount)} · ${updated.category})`,
+          undo: async () => {
+            const restored = await repo.updateTransaction(existing.id, prevSnap);
+            setTransactions((prev) =>
+              prev
+                .map((t) => (t.id === restored.id ? restored : t))
+                .sort(
+                  (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
+                ),
+            );
+          },
+        };
+      }
+
+      if (action.kind === "finance.upsert_account") {
+        const p = action.payload;
+        const existing =
+          (p.accountId ? accounts.find((a) => a.id === p.accountId) : null) ??
+          accounts.find((a) => a.name.toLowerCase() === p.name.toLowerCase()) ??
+          accounts.find((a) => a.name.toLowerCase().includes(p.name.toLowerCase()));
+
+        if (existing) {
+          const prevSnap = {
+            name: existing.name,
+            type: existing.type,
+            balance: existing.balance,
+          };
+          const updated = await repo.updateAccount(existing.id, {
+            name: p.name,
+            ...(p.type ? { type: p.type } : {}),
+            balance: p.balance,
+          });
+          setAccounts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+          return {
+            detail: `${updated.name}: ${formatEur(updated.balance)}`,
+            undo: async () => {
+              const restored = await repo.updateAccount(existing.id, prevSnap);
+              setAccounts((prev) => prev.map((a) => (a.id === restored.id ? restored : a)));
+            },
+          };
+        }
+
+        const created = await repo.createAccount({
+          name: p.name,
+          type: p.type ?? "checking",
+          balance: p.balance,
+        });
+        setAccounts((prev) => [...prev, created]);
+        return {
+          detail: `Cuenta "${created.name}" creada (${formatEur(created.balance)})`,
+          undo: async () => {
+            await repo.deleteAccount(created.id);
+            setAccounts((prev) => prev.filter((a) => a.id !== created.id));
+          },
+        };
+      }
+
+      if (action.kind === "finance.upsert_position") {
+        const p = action.payload;
+        const existing =
+          (p.positionId ? positions.find((x) => x.id === p.positionId) : null) ??
+          positions.find((x) => x.ticker.toUpperCase() === p.ticker.toUpperCase());
+
+        if (existing) {
+          const prevSnap = {
+            ticker: existing.ticker,
+            name: existing.name,
+            category: existing.category,
+            shares: existing.shares,
+            avgBuyPriceEur: existing.avgBuyPriceEur,
+          };
+          const updated = await repo.updatePosition(existing.id, {
+            ticker: p.ticker,
+            ...(p.name ? { name: p.name } : {}),
+            ...(p.category ? { category: p.category } : {}),
+            shares: p.shares,
+            avgBuyPriceEur: p.avgBuyPriceEur,
+          });
+          const next = positions.map((x) => (x.id === updated.id ? updated : x));
+          setPositions(next);
+          void refreshQuotes(next.map((x) => x.ticker), true);
+          return {
+            detail: `${updated.ticker}: ${updated.shares} part. @ ${formatEur(updated.avgBuyPriceEur)}`,
+            undo: async () => {
+              const restored = await repo.updatePosition(existing.id, prevSnap);
+              setPositions((prev) => prev.map((x) => (x.id === restored.id ? restored : x)));
+            },
+          };
+        }
+
+        const created = await repo.createPosition({
+          ticker: p.ticker,
+          name: p.name ?? p.ticker,
+          category: p.category ?? "other",
+          shares: p.shares,
+          avgBuyPriceEur: p.avgBuyPriceEur,
+        });
+        const next = [...positions, created];
+        setPositions(next);
+        void refreshQuotes(next.map((x) => x.ticker), true);
+        return {
+          detail: `Posición ${created.ticker} añadida (${created.shares} part.)`,
+          undo: async () => {
+            await repo.deletePosition(created.id);
+            setPositions((prev) => prev.filter((x) => x.id !== created.id));
+          },
+        };
+      }
+
+      if (action.kind === "finance.delete_transaction") {
+        const target = transactions.find((t) => t.id === action.payload.transactionId);
+        if (!target) throw new Error("Movimiento no encontrado.");
+        await repo.deleteTransaction(target.id);
+        setTransactions((prev) => prev.filter((t) => t.id !== target.id));
+        return { detail: `Movimiento de ${formatEur(target.amount)} eliminado` };
+      }
+
+      if (action.kind === "finance.delete_position") {
+        const needle = action.payload.positionIdOrTicker.toUpperCase();
+        const target =
+          positions.find((x) => x.id === action.payload.positionIdOrTicker) ??
+          positions.find((x) => x.ticker.toUpperCase() === needle);
+        if (!target) throw new Error(`Posición ${needle} no encontrada.`);
+        await repo.deletePosition(target.id);
+        setPositions((prev) => prev.filter((x) => x.id !== target.id));
+        return { detail: `Posición ${target.ticker} eliminada` };
+      }
+
+      if (action.kind === "finance.delete_account") {
+        const needle = action.payload.accountIdOrName.toLowerCase();
+        const target =
+          accounts.find((a) => a.id === action.payload.accountIdOrName) ??
+          accounts.find((a) => a.name.toLowerCase() === needle) ??
+          accounts.find((a) => a.name.toLowerCase().includes(needle));
+        if (!target) throw new Error(`Cuenta "${action.payload.accountIdOrName}" no encontrada.`);
+        await repo.deleteAccount(target.id);
+        setAccounts((prev) => prev.filter((a) => a.id !== target.id));
+        setTransactions((prev) =>
+          prev.map((t) => (t.accountId === target.id ? { ...t, accountId: null } : t)),
+        );
+        return { detail: `Cuenta "${target.name}" eliminada` };
+      }
+
+      throw new Error("Acción financiera no soportada.");
+    },
+    [repo, accounts, positions, transactions, refreshQuotes],
+  );
 
   if (needsAuth) {
     return (
@@ -524,6 +751,7 @@ export function FinanceWorkspace() {
           <aside className="hidden md:block w-84 lg:w-[360px] shrink-0 border-l border-white/[0.07] h-full min-h-0">
             <FinanceAIPanel
               financialSummary={financialSummary}
+              onExecuteAction={handleExecuteFinanceAction}
               onClose={() => setRightOpen(false)}
             />
           </aside>
@@ -547,6 +775,7 @@ export function FinanceWorkspace() {
               </button>
               <FinanceAIPanel
                 financialSummary={financialSummary}
+                onExecuteAction={handleExecuteFinanceAction}
                 onClose={() => setMobileAiOpen(false)}
               />
             </div>

@@ -186,3 +186,63 @@ create policy "portfolio_positions_owner" on public.portfolio_positions
 drop policy if exists "transactions_owner" on public.transactions;
 create policy "transactions_owner" on public.transactions
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- =============================================================================
+-- Fase 3 · Morning Briefing (Caché diaria y Preferencias de fuentes)
+-- =============================================================================
+
+create table if not exists public.daily_briefings (
+  id                uuid primary key default gen_random_uuid(),
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  briefing_date     date not null,
+  executive_summary text not null default '',
+  items             jsonb not null default '[]'::jsonb,
+  ai_generated      boolean not null default false,
+  model             text,
+  notice            text,
+  sources_used      integer not null default 0,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now(),
+  unique (user_id, briefing_date)
+);
+
+create index if not exists daily_briefings_user_date_idx
+  on public.daily_briefings (user_id, briefing_date desc);
+
+drop trigger if exists daily_briefings_updated_at on public.daily_briefings;
+create trigger daily_briefings_updated_at
+  before update on public.daily_briefings
+  for each row execute function public.set_updated_at();
+
+create table if not exists public.briefing_preferences (
+  user_id            uuid primary key default auth.uid() references auth.users (id) on delete cascade,
+  enabled_categories text[] not null default array[
+    'Geopolítica',
+    'Política',
+    'Economía',
+    'Tecnología',
+    'Ciencia',
+    'Matemáticas',
+    'Filosofía'
+  ],
+  disabled_feed_ids  text[] not null default '{}',
+  custom_feeds       jsonb not null default '[]'::jsonb,
+  created_at         timestamptz not null default now(),
+  updated_at         timestamptz not null default now()
+);
+
+drop trigger if exists briefing_preferences_updated_at on public.briefing_preferences;
+create trigger briefing_preferences_updated_at
+  before update on public.briefing_preferences
+  for each row execute function public.set_updated_at();
+
+alter table public.daily_briefings      enable row level security;
+alter table public.briefing_preferences enable row level security;
+
+drop policy if exists "daily_briefings_owner" on public.daily_briefings;
+create policy "daily_briefings_owner" on public.daily_briefings
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "briefing_preferences_owner" on public.briefing_preferences;
+create policy "briefing_preferences_owner" on public.briefing_preferences
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());

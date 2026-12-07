@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { FocusProvider, useFocusMode } from "./FocusContext";
+import { AIStatusControl } from "./AIStatusControl";
 import { StorageBadge } from "./StorageBadge";
 
 const NAV_ITEMS = [
@@ -131,8 +132,9 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          {/* Pie discreto: estado almacenamiento */}
-          <div className="p-2 border-t border-white/[0.06]">
+          {/* Pie discreto: estado IA y almacenamiento */}
+          <div className="p-2 border-t border-white/[0.06] space-y-1">
+            <AIStatusControl variant="sidebar" collapsed={collapsed} />
             <StorageBadge collapsed={collapsed} />
           </div>
         </aside>
@@ -154,7 +156,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           aria-label="Navegación móvil"
           className="md:hidden fixed inset-x-0 bottom-0 z-40 glass border-t border-white/[0.08] pb-safe"
         >
-          <div className="grid grid-cols-4 h-14">
+          <div className="grid grid-cols-5 h-14">
             {NAV_ITEMS.map(({ href, short, Icon }) => {
               const active = isActive(href);
               return (
@@ -171,6 +173,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 </Link>
               );
             })}
+            <AIStatusControl variant="mobile" />
           </div>
         </nav>
       )}

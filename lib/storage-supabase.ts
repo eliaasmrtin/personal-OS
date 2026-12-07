@@ -3,6 +3,7 @@
  * Requiere sesión iniciada (RLS por auth.uid()). Ver supabase/schema.sql.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { DEFAULT_BRIEFING_PREFERENCES } from "./briefing-catalog";
 import { assertPdf, type Repository } from "./storage";
 import { getSupabase } from "./supabase-client";
 import type {
@@ -10,6 +11,13 @@ import type {
   AccountInput,
   AccountType,
   AssetCategory,
+  BriefingCategory,
+  BriefingFeedSource,
+  BriefingNewsItem,
+  BriefingPreferences,
+  BriefingPreferencesInput,
+  DailyBriefing,
+  DailyBriefingInput,
   Note,
   NoteInput,
   PdfDocument,
@@ -80,6 +88,25 @@ interface TransactionRow {
   note: string;
   created_at: string;
 }
+interface DailyBriefingRow {
+  id: string;
+  briefing_date: string;
+  executive_summary: string;
+  items: BriefingNewsItem[];
+  ai_generated: boolean;
+  model: string | null;
+  notice: string | null;
+  sources_used: number;
+  created_at: string;
+  updated_at: string;
+}
+interface BriefingPreferencesRow {
+  user_id: string;
+  enabled_categories: BriefingCategory[];
+  disabled_feed_ids: string[];
+  custom_feeds: BriefingFeedSource[];
+  updated_at: string;
+}
 
 const toSubject = (r: SubjectRow): Subject => ({
   id: r.id,
@@ -134,6 +161,27 @@ const toTransaction = (r: TransactionRow): Transaction => ({
   date: r.date,
   note: r.note,
   createdAt: r.created_at,
+});
+const toDailyBriefing = (r: DailyBriefingRow): DailyBriefing => ({
+  id: r.id,
+  date: r.briefing_date,
+  executiveSummary: r.executive_summary,
+  items: Array.isArray(r.items) ? r.items : [],
+  aiGenerated: Boolean(r.ai_generated),
+  model: r.model ?? undefined,
+  notice: r.notice ?? undefined,
+  sourcesUsed: Number(r.sources_used) || 0,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+const toBriefingPreferences = (r: BriefingPreferencesRow): BriefingPreferences => ({
+  enabledCategories:
+    Array.isArray(r.enabled_categories) && r.enabled_categories.length > 0
+      ? r.enabled_categories
+      : [...DEFAULT_BRIEFING_PREFERENCES.enabledCategories],
+  disabledFeedIds: Array.isArray(r.disabled_feed_ids) ? r.disabled_feed_ids : [],
+  customFeeds: Array.isArray(r.custom_feeds) ? r.custom_feeds : [],
+  updatedAt: r.updated_at,
 });
 
 function check<T>(res: { data: T | null; error: { message: string } | null }): T {
@@ -210,6 +258,17 @@ export class SupabaseRepository implements Repository {
         .order("updated_at", { ascending: false }),
     );
     return rows.map(toNote);
+  }
+
+  async getLatestNote(): Promise<Note | null> {
+    const rows = check<NoteRow[]>(
+      await this.sb
+        .from("notes")
+        .select("*")
+        .order("updated_at", { ascending: false })
+        .limit(1),
+    );
+    return rows[0] ? toNote(rows[0]) : null;
   }
 
   async createNote(subjectId: string, input?: Partial<NoteInput>): Promise<Note> {
@@ -415,5 +474,73 @@ export class SupabaseRepository implements Repository {
 
   async deleteTransaction(id: string): Promise<void> {
     check(await this.sb.from("transactions").delete().eq("id", id));
+  }
+
+  // --- Morning Briefing ------------------------------------------------------
+
+  async getDailyBriefing(date: string): Promise<DailyBriefing | null> {
+    const row = check<DailyBriefingRow | null>(
+      await this.sb
+        .from("daily_briefings")
+        .select("*")
+        .eq("briefing_date", date)
+        .maybeSingle(),
+    );
+    return row ? toDailyBriefing(row) : null;
+  }
+
+  async saveDailyBriefing(input: DailyBriefingInput): Promise<DailyBriefing> {
+    const row = check<DailyBriefingRow>(
+      await this.sb
+        .from("daily_briefings")
+        .upsert(
+          {
+            user_id: await this.userId(),
+            briefing_date: input.date,
+            executive_summary: input.executiveSummary,
+            items: input.items,
+            ai_generated: input.aiGenerated,
+            model: input.model ?? null,
+            notice: input.notice ?? null,
+            sources_used: input.sourcesUsed,
+          },
+          { onConflict: "user_id,briefing_date" },
+        )
+        .select()
+        .single(),
+    );
+    return toDailyBriefing(row);
+  }
+
+  async getBriefingPreferences(): Promise<BriefingPreferences> {
+    const row = check<BriefingPreferencesRow | null>(
+      await this.sb.from("briefing_preferences").select("*").maybeSingle(),
+    );
+    return row ? toBriefingPreferences(row) : { ...DEFAULT_BRIEFING_PREFERENCES };
+  }
+
+  async saveBriefingPreferences(
+    input: BriefingPreferencesInput,
+  ): Promise<BriefingPreferences> {
+    const categories = input.enabledCategories.length
+      ? input.enabledCategories
+      : DEFAULT_BRIEFING_PREFERENCES.enabledCategories;
+
+    const row = check<BriefingPreferencesRow>(
+      await this.sb
+        .from("briefing_preferences")
+        .upsert(
+          {
+            user_id: await this.userId(),
+            enabled_categories: categories,
+            disabled_feed_ids: input.disabledFeedIds,
+            custom_feeds: input.customFeeds,
+          },
+          { onConflict: "user_id" },
+        )
+        .select()
+        .single(),
+    );
+    return toBriefingPreferences(row);
   }
 }
