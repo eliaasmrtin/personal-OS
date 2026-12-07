@@ -9,6 +9,9 @@ import { assertPdf, type Repository } from "./storage";
 import type {
   Account,
   AccountInput,
+  AIMemory,
+  AIMemoryInput,
+  AIMemoryPatch,
   BriefingPreferences,
   BriefingPreferencesInput,
   DailyBriefing,
@@ -38,7 +41,7 @@ import type {
 import { getLocalDateKey, nowIso, uid } from "./utils";
 
 const DB_NAME = "personal-os";
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 type StoreName =
@@ -56,7 +59,8 @@ type StoreName =
   | "flashcard_reviews"
   | "study_stats"
   | "flashcard_images"
-  | "exams";
+  | "exams"
+  | "ai_memories";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -106,6 +110,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains("exams")) {
         db.createObjectStore("exams", { keyPath: "id" }).createIndex("examDate", "examDate");
+      }
+      if (!db.objectStoreNames.contains("ai_memories")) {
+        db.createObjectStore("ai_memories", { keyPath: "id" });
       }
     };
     req.onsuccess = () => {
@@ -973,6 +980,50 @@ export class LocalRepository implements Repository {
     const db = await this.db();
     const tx = db.transaction("exams", "readwrite");
     tx.objectStore("exams").delete(id);
+    await txDone(tx);
+  }
+
+  async listMemories(): Promise<AIMemory[]> {
+    const all = await this.getAll<AIMemory>("ai_memories");
+    return all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createMemory(input: AIMemoryInput): Promise<AIMemory> {
+    const content = input.content.trim().slice(0, 1000);
+    if (!content) throw new Error("El recuerdo no puede estar vacío.");
+    const now = nowIso();
+    const mem: AIMemory = {
+      id: uid(),
+      category: input.category,
+      content,
+      active: input.active ?? true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.put("ai_memories", mem);
+    return mem;
+  }
+
+  async updateMemory(id: string, patch: AIMemoryPatch): Promise<AIMemory> {
+    const current = await this.get<AIMemory>("ai_memories", id);
+    if (!current) throw new Error("Recuerdo no encontrado");
+    const nextContent =
+      patch.content !== undefined ? patch.content.trim().slice(0, 1000) || current.content : current.content;
+    const next: AIMemory = {
+      ...current,
+      category: patch.category ?? current.category,
+      content: nextContent,
+      active: patch.active ?? current.active,
+      updatedAt: nowIso(),
+    };
+    await this.put("ai_memories", next);
+    return next;
+  }
+
+  async deleteMemory(id: string): Promise<void> {
+    const db = await this.db();
+    const tx = db.transaction("ai_memories", "readwrite");
+    tx.objectStore("ai_memories").delete(id);
     await txDone(tx);
   }
 }

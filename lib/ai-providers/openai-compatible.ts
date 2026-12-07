@@ -9,7 +9,7 @@ import type { AIProviderId, AISource, AIStreamEvent } from "../types";
 const MAX_TOOL_HOPS = 4;
 
 export interface OpenAICompatibleOptions {
-  id: Exclude<AIProviderId, "gemini">;
+  id: Exclude<AIProviderId, "gemini" | "vertex">;
   label: string;
   baseUrl: string;
   apiKey: string;
@@ -56,7 +56,7 @@ function parseToolArgs(raw: string): Record<string, unknown> {
 }
 
 export class OpenAICompatibleProvider implements AIProvider {
-  readonly id: Exclude<AIProviderId, "gemini">;
+  readonly id: Exclude<AIProviderId, "gemini" | "vertex">;
   readonly label: string;
   readonly model: string;
   private readonly baseUrl: string;

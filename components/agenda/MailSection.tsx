@@ -19,7 +19,8 @@ import {
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { Modal } from "@/components/ui/Modal";
-import { consumeAIStream } from "@/lib/ai-client";
+import { consumeAIStream, getAIRequestContext } from "@/lib/ai-client";
+import { getStoredAIPreferences } from "@/lib/ai-preferences";
 import type { EmailMessageItem, MailFilter, SendEmailInput } from "@/lib/types";
 import { cn, formatRelative, sanitizeExternalUrl } from "@/lib/utils";
 
@@ -123,12 +124,17 @@ export function MailSection({
     setSummaryLoading(true);
 
     try {
+      const { headers, memories } = await getAIRequestContext();
+      const prefs = getStoredAIPreferences();
       const res = await fetch("/api/ai/workspace", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           mode: "inbox_summary",
           emails: emails.slice(0, 20),
+          modelId: prefs.modelId || undefined,
+          thinkingLevel: prefs.thinkingLevel,
+          memories,
         }),
       });
       if (!res.ok) {
@@ -158,13 +164,18 @@ export function MailSection({
     setDraftLoading(true);
 
     try {
+      const { headers, memories } = await getAIRequestContext();
+      const prefs = getStoredAIPreferences();
       const res = await fetch("/api/ai/workspace", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           mode: "draft_reply",
           focusedEmail: email,
           replyInstruction: replyInstruction.trim() || undefined,
+          modelId: prefs.modelId || undefined,
+          thinkingLevel: prefs.thinkingLevel,
+          memories,
         }),
       });
       if (!res.ok) {
@@ -215,9 +226,11 @@ export function MailSection({
     setComposeBody("");
 
     try {
+      const { headers, memories } = await getAIRequestContext();
+      const prefs = getStoredAIPreferences();
       const res = await fetch("/api/ai/workspace", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           mode: "draft_reply",
           focusedEmail: {
@@ -237,6 +250,9 @@ export function MailSection({
             gmailUrl: "",
           },
           replyInstruction: `Redacta un correo nuevo siguiendo exactamente esta indicación: ${composeHint.trim()}`,
+          modelId: prefs.modelId || undefined,
+          thinkingLevel: prefs.thinkingLevel,
+          memories,
         }),
       });
       if (!res.ok) {

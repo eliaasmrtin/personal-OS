@@ -1,4 +1,17 @@
-import type { AILastUsedInfo, AIProviderId, AISource, AIStreamEvent, ClientAIAction } from "./types";
+import { AI_MEMORIES_UPDATED_EVENT } from "./ai-memory";
+import { getRepository } from "./storage";
+import { getSupabase } from "./supabase-client";
+import type {
+  AILastUsedInfo,
+  AIMemory,
+  AIMemoryContextItem,
+  AIMemoryInput,
+  AIProviderId,
+  AISource,
+  AIStreamEvent,
+  AIThinkingLevel,
+  ClientAIAction,
+} from "./types";
 
 export const AI_LAST_USED_STORAGE_KEY = "pos:ai-last-used";
 export const AI_LAST_USED_EVENT = "pos:ai-last-used";
@@ -10,6 +23,8 @@ export interface StreamHandlers {
     providerId: AIProviderId;
     providerLabel: string;
     model: string;
+    modelId?: string;
+    thinkingLevel?: AIThinkingLevel;
     fallbackFrom?: string;
   }) => void;
   onSources?: (sources: AISource[]) => void;
@@ -51,6 +66,8 @@ export async function consumeAIStream(res: Response, handlers: StreamHandlers): 
         providerId: ev.providerId,
         providerLabel: ev.providerLabel,
         model: ev.model,
+        modelId: ev.modelId,
+        thinkingLevel: ev.thinkingLevel,
         timestamp: new Date().toISOString(),
         fallbackFrom: ev.fallbackFrom,
       };
@@ -66,6 +83,8 @@ export async function consumeAIStream(res: Response, handlers: StreamHandlers): 
         providerId: ev.providerId,
         providerLabel: ev.providerLabel,
         model: ev.model,
+        modelId: ev.modelId,
+        thinkingLevel: ev.thinkingLevel,
         fallbackFrom: ev.fallbackFrom,
       });
     } else if (ev.type === "sources") {
@@ -99,4 +118,83 @@ export async function consumeAIStream(res: Response, handlers: StreamHandlers): 
   }
 
   return fullText;
+}
+
+/**
+ * Obtiene cabeceras opcionales de autenticación Supabase y los recuerdos activos
+ * para inyectarlos de forma segura en cualquier petición `/api/ai/*`.
+ */
+export async function getAIRequestContext(): Promise<{
+  headers: Record<string, string>;
+  memories: AIMemoryContextItem[];
+}> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  let memories: AIMemoryContextItem[] = [];
+
+  try {
+    const sb = getSupabase();
+    if (sb) {
+      const { data } = await sb.auth.getSession();
+      const token = data.session?.access_token;
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    }
+  } catch {
+    // continue without auth header
+  }
+
+  try {
+    const repo = await getRepository();
+    const list = await repo.listMemories();
+    memories = list
+      .filter((m) => m.active && m.content.trim().length > 0)
+      .slice(0, 50)
+      .map((m) => ({
+        category: m.category,
+        content: m.content.trim(),
+      }));
+  } catch {
+    // ignore storage errors
+  }
+
+  return { headers, memories };
+}
+
+/**
+ * Guarda un nuevo recuerdo evitando duplicados exactos (case-insensitive)
+ * y notifica al resto de la UI.
+ */
+export async function saveAIMemory(input: AIMemoryInput): Promise<AIMemory | null> {
+  const trimmed = input.content.trim();
+  if (!trimmed) return null;
+
+  const repo = await getRepository();
+  const existing = await repo.listMemories();
+  const duplicate = existing.find(
+    (m) => m.content.trim().toLowerCase() === trimmed.toLowerCase(),
+  );
+  if (duplicate) {
+    if (!duplicate.active) {
+      const reactivated = await repo.updateMemory(duplicate.id, { active: true });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(AI_MEMORIES_UPDATED_EVENT));
+      }
+      return reactivated;
+    }
+    return duplicate;
+  }
+
+  const created = await repo.createMemory({
+    category: input.category,
+    content: trimmed,
+    active: input.active ?? true,
+  });
+
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(AI_MEMORIES_UPDATED_EVENT));
+  }
+  return created;
 }

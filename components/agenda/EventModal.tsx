@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { CalendarPlus, LoaderCircle, Sparkles } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
+import { getAIRequestContext } from "@/lib/ai-client";
+import { getStoredAIPreferences } from "@/lib/ai-preferences";
 import type { CalendarEventInput } from "@/lib/types";
 import { cn, getLocalDateKey } from "@/lib/utils";
 
@@ -65,13 +67,18 @@ export function EventModal({ open, initialDate, onClose, onCreate }: EventModalP
     setError(null);
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid";
+      const { headers, memories } = await getAIRequestContext();
+      const prefs = getStoredAIPreferences();
       const res = await fetch("/api/ai/workspace", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           mode: "parse_event",
           naturalText: naturalText.trim(),
           timeZone: tz,
+          modelId: prefs.modelId || undefined,
+          thinkingLevel: prefs.thinkingLevel,
+          memories,
         }),
       });
       const json = (await res.json()) as { event?: CalendarEventInput; error?: string };

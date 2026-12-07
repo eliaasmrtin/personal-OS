@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAIProvider, sanitizeAIErrorMessage, toNDJSONStream, type AIMessage } from "@/lib/ai";
 import { FINANCE_DATA_TOOLS, tryHandleFinanceDataTool } from "@/lib/ai-action-tools";
+import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import {
   MARKET_LOOKUP_TOOL_DEFINITION,
   tryHandleWebTool,
@@ -55,7 +56,16 @@ export async function POST(req: Request) {
   const summary =
     rawSummary.length > MAX_SUMMARY_CHARS ? rawSummary.slice(0, MAX_SUMMARY_CHARS) : rawSummary;
 
-  const system = `${FINANCE_SYSTEM_PROMPT}\n\nFecha actual: ${new Date().toISOString().slice(0, 10)}\n\n<contexto_financiero>\n${summary}\n</contexto_financiero>`;
+  const memories = await loadUserMemoriesForRequest(req, body.memories);
+  const memoryBlock = buildMemorySystemBlock(memories, !body.action);
+
+  const systemParts = [
+    FINANCE_SYSTEM_PROMPT,
+    `Fecha actual: ${new Date().toISOString().slice(0, 10)}`,
+    `<contexto_financiero>\n${summary}\n</contexto_financiero>`,
+  ];
+  if (memoryBlock) systemParts.push(memoryBlock);
+  const system = systemParts.join("\n\n");
 
   if (body.action) {
     const instruction = financeActionInstruction(body.action);
@@ -84,7 +94,9 @@ export async function POST(req: Request) {
     provider.streamEvents({
       system,
       messages,
-      reasoning: body.reasoning ?? "fast",
+      reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
+      modelId: body.modelId,
+      thinkingLevel: body.thinkingLevel,
       enableCodeExecution: true,
       tools,
       onToolCall: tools

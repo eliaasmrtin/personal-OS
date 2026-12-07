@@ -26,7 +26,7 @@
 | Cotizaciones | Yahoo Finance v8/v1 (servidor, caché 30 s, refresco en vivo, búsqueda y gráficas) |
 | Datos | Supabase (Postgres + Storage + Auth) **o** IndexedDB local (fallback automático) |
 | Noticias RSS | Parser RSS/Atom propio en servidor (`Promise.allSettled`) + curación IA |
-| IA | Capa multi-proveedor con fallback automático: Gemini (`@google/genai`), OpenRouter, Groq y Ollama |
+| IA | Capa multi-proveedor con fallback automático: Gemini AI Studio + Google Cloud Vertex AI (`@google/genai`), OpenRouter, Groq y Ollama |
 | Agenda y Correo | Google Calendar API v3 + Gmail API v1 vía OAuth 2.0 (cookies `httpOnly` cifradas AES-256-GCM) |
 | PWA | `public/manifest.json` + `public/sw.js` + iconos |
 
@@ -78,8 +78,8 @@ Personal OS/
 │           ├── search/route.ts   # Búsqueda de acciones, ETFs, fondos e índices
 │           └── chart/route.ts    # Series históricas y métricas (1D–5A)
 ├── components/
-│   ├── shell/                    # AppShell, Sidebar (desktop), TabBar (móvil), AIStatusControl, StorageBadge, SW register
-│   ├── ui/                       # Primitivas: Modal, ModeHeader, AIMessageExtras…
+│   ├── shell/                    # AppShell, Sidebar (desktop), TabBar (móvil), AIStatusControl, AIMemoryModal, StorageBadge, SW register
+│   ├── ui/                       # Primitivas: Modal, ModeHeader, ModelSelector, AIMessageExtras…
 │   ├── markdown/                 # MarkdownRenderer (GFM + KaTeX)
 │   ├── briefing/                 # BriefingWorkspace, BriefingAIPanel, BriefingSettingsModal, SaveToStudyModal
 │   ├── study/                    # StudyWorkspace (Segmented Control), NoteEditor, PdfViewer, FlashcardsWorkspace, ReviewSession, AIFlashcardsModal, ImageOcclusionModal/View, ExamsWorkspace, ExamModal…
@@ -89,7 +89,7 @@ Personal OS/
     ├── access-gate.ts            # Token HMAC-SHA256, comparación en tiempo constante y validación de cookie
     ├── types.ts                  # Modelos de dominio (Briefing + Estudio + Economía + Agenda + AIStreamEvent)
     ├── storage.ts                # Interfaz Repository + selección Supabase/Local
-    ├── storage-local.ts          # Implementación IndexedDB (v6: estudio + carpetas + flashcards/imágenes + exámenes + economía + briefing)
+    ├── storage-local.ts          # Implementación IndexedDB (v7: estudio + carpetas + flashcards/imágenes + exámenes + economía + briefing + memoria IA)
     ├── storage-supabase.ts       # Implementación Supabase (Postgres + Storage)
     ├── supabase-client.ts        # Cliente Supabase (solo si hay env vars)
     ├── folder-import.ts          # Importación recursiva de carpetas (.md, .txt, .pdf) por selector o drag & drop
@@ -108,8 +108,11 @@ Personal OS/
     ├── google-api.ts             # Cliente REST Google Calendar v3 y Gmail v1 (texto limpio)
     ├── google-demo.ts            # Datos de ejemplo realistas para Calendario y Gmail
     ├── agenda-prompts.ts         # Prompts de triaje bandeja, borradores, parseo de eventos y chat
-    ├── ai.ts                     # Orquestador multi-proveedor con fallback automático + estado
-    ├── ai-client.ts              # Lector NDJSON en cliente (texto, meta, fuentes, acciones)
+    ├── ai.ts                     # Orquestador multi-proveedor con catálogo seleccionable, Vertex AI y fallback automático
+    ├── ai-client.ts              # Lector NDJSON en cliente + contexto de sesión/memoria y guardado sin duplicados
+    ├── ai-memory.ts              # Categorías de memoria persistente, formateo de prompt y parser de etiquetas [[MEMORY:...]]
+    ├── ai-memory-server.ts       # Carga segura de recuerdos activos en servidor (Supabase Bearer o cliente saneado)
+    ├── ai-preferences.ts         # Hook/persistencia de modelo preferido y nivel de razonamiento (low/medium/high)
     ├── ai-web-tools.ts           # Búsqueda web (News/Wiki/arXiv/Yahoo), lectura URL y mercado
     ├── ai-action-tools.ts        # Herramientas híbridas (Estudio y Economía)
     ├── ai-providers/gemini.ts    # Proveedor Gemini (@google/genai, PDF nativo, tools + Python + thinking)
@@ -207,9 +210,9 @@ erDiagram
   }
 ```
 
-- En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` (`<user_id>/<subject_id>/<pdf_id>.pdf`) y bucket privado `flashcard-images` (`<user_id>/<subject_id>/<image_id>.<ext>`). Incluye `study_folders` (carpetas anidadas dentro de asignaturas), `flashcards` (con `image_occlusion jsonb`), `flashcard_reviews`, `study_stats` y `exams`. Ver `supabase/schema.sql`.
-- En **local**: base IndexedDB `personal-os` (v6) con stores `subjects`, `study_folders`, `notes`, `pdfs`, `pdf_blobs`,
-  `accounts`, `portfolio_positions`, `transactions`, `daily_briefings`, `briefing_preferences`, `flashcards`, `flashcard_reviews`, `study_stats`, `flashcard_images` y `exams`.
+- En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` (`<user_id>/<subject_id>/<pdf_id>.pdf`) y bucket privado `flashcard-images` (`<user_id>/<subject_id>/<image_id>.<ext>`). Incluye `study_folders` (carpetas anidadas dentro de asignaturas), `flashcards` (con `image_occlusion jsonb`), `flashcard_reviews`, `study_stats`, `exams` y `ai_memories` (memoria persistente categorizada con RLS estricto). Ver `supabase/schema.sql`.
+- En **local**: base IndexedDB `personal-os` (v7) con stores `subjects`, `study_folders`, `notes`, `pdfs`, `pdf_blobs`,
+  `accounts`, `portfolio_positions`, `transactions`, `daily_briefings`, `briefing_preferences`, `flashcards`, `flashcard_reviews`, `study_stats`, `flashcard_images`, `exams` y `ai_memories`.
 
 ### Interfaz del repositorio (`lib/storage.ts`)
 
@@ -274,6 +277,12 @@ interface Repository {
   createExam(input: ExamInput): Promise<Exam>;
   updateExam(id: string, patch: ExamPatch): Promise<Exam>;
   deleteExam(id: string): Promise<void>;
+
+  // Memoria persistente de IA
+  listMemories(): Promise<AIMemory[]>;
+  createMemory(input: AIMemoryInput): Promise<AIMemory>;
+  updateMemory(id: string, patch: AIMemoryPatch): Promise<AIMemory>;
+  deleteMemory(id: string): Promise<void>;
 }
 ```
 
@@ -285,10 +294,11 @@ interface Repository {
 
 ```ts
 interface AIProvider {
-  readonly id: string;               // "gemini" | "openai" | "anthropic" | "ollama"
+  readonly id: string;               // "vertex" | "gemini" | "openrouter" | "groq" | "ollama"
   readonly model: string;
   readonly deepModel?: string;
   isConfigured(): boolean;
+  streamEvents(req: AIChatRequest): AsyncIterable<AIStreamEvent>;
   streamChat(req: AIChatRequest): AsyncIterable<string>;   // trozos de texto
 }
 
@@ -296,14 +306,18 @@ interface AIChatRequest {
   system?: string;
   messages: { role: "user" | "assistant"; content: string }[];
   attachments?: { kind: "pdf"; name: string; mimeType: string; base64: string }[];
+  reasoning?: "fast" | "deep";
+  modelId?: string;
+  thinkingLevel?: "low" | "medium" | "high";
 }
 ```
 
-- `getAIProvider()` devuelve un `MultiAIProvider` que encadena automáticamente los proveedores configurados en orden de prioridad: **Gemini** → **OpenRouter** → **Groq** → **Ollama** (priorizando siempre Gemini cuando la petición adjunta un PDF). Si un proveedor carece de clave, devuelve `429` o falla antes de emitir texto, salta automáticamente al siguiente configurado.
-- **Gemini** (`lib/ai-providers/gemini.ts`): `@google/genai` → `client.interactions.create`, enrutado híbrido (`Rápido` → `GEMINI_MODEL` `gemini-3.8-flash`; `Profundo` → `GEMINI_DEEP_MODEL` `gemini-4-hydrogen` con fallback automático por cuota `429`), herramientas, ejecución de código Python (`code_execution`) y salida estructurada JSON (`response_format`).
+- `getAIProvider()` devuelve un `MultiAIProvider` que enruta al proveedor del `modelId` solicitado (o encadena los configurados por prioridad: **Gemini AI Studio** → **Google Cloud Vertex** → **OpenRouter** → **Groq** → **Ollama**, priorizando Gemini/Vertex cuando se adjunta un PDF). Si el modelo o proveedor devuelve `429` o falla antes de emitir texto, salta automáticamente al fallback configurado e informa en `meta.fallbackFrom`.
+- **Gemini AI Studio y Vertex AI** (`lib/ai-providers/gemini.ts`): `@google/genai` → `client.interactions.create`, catálogo seleccionable (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.5-flash-lite` y variantes `vertex:gemini-4-*` con `vertexai: true`), selector de nivel de razonamiento Gemini 4 (`low` / `medium` / `high`), herramientas, ejecución de código Python (`code_execution`) y salida estructurada JSON (`response_format`).
 - **OpenAI-compatible** (`lib/ai-providers/openai-compatible.ts`): implementa `OpenRouter` (`openrouter/free`), `Groq` (`openai/gpt-oss-120b`) y `Ollama` local con streaming SSE, salida JSON y bucle de herramientas con fallback automático.
-- Las respuestas fluyen en NDJSON (`AIStreamEvent`) combinando estado en vivo, metadatos del proveedor usado (`meta`), citas verificadas y tarjetas de acción híbrida.
-- En el shell (`components/shell/AIStatusControl.tsx`) un indicador discreto abre un modal con el estado de los 4 proveedores (verde/gris, sin claves) y qué proveedor respondió al último mensaje.
+- **Memoria persistente (`ai_memories`)**: los recuerdos activos (`perfil`, `estudios`, `economia`, `preferencias`) se inyectan automáticamente en el *System Prompt* de todos los endpoints `/api/ai/*`. Se crean desde la detección silenciosa `[[MEMORY:...]]` en el chat, el botón *"Recordar esto"* en cualquier mensaje o el gestor `AIMemoryModal`.
+- Las respuestas fluyen en NDJSON (`AIStreamEvent`) combinando estado en vivo, metadatos del modelo/proveedor usado (`meta`), citas verificadas y tarjetas de acción híbrida.
+- En la cabecera de los paneles IA, `ModelSelector` permite elegir modelo y nivel de razonamiento y guarda la preferencia en `localStorage`; en el shell (`components/shell/AIStatusControl.tsx`) se configuran el modelo por defecto, el gestor de memoria y el estado de los proveedores.
 
 ### Flujo `/api/ai/study`
 
@@ -325,10 +339,13 @@ sequenceDiagram
 | Variable | Obligatoria | Uso |
 |---|---|---|
 | `APP_ACCESS_PASSWORD` | Sí | Contraseña global de acceso (fail-closed; sin ella nadie puede entrar) |
-| `AI_PROVIDER` | No | Proveedor preferido (`gemini` por defecto; PDFs priorizan siempre `gemini`) |
-| `GEMINI_API_KEY` | No | Proveedor 1 (soporte nativo de PDFs) |
-| `GEMINI_MODEL` | No | Modelo modo `Rápido` y curación Briefing (por defecto `gemini-3.8-flash`) |
-| `GEMINI_DEEP_MODEL` | No | Modelo modo `Profundo` (por defecto `gemini-4-hydrogen`) |
+| `AI_PROVIDER` | No | Proveedor preferido (`gemini` o `vertex`; PDFs priorizan siempre `gemini`/`vertex`) |
+| `GEMINI_API_KEY` | No | Proveedor 1A · Google AI Studio (soporte nativo de PDFs) |
+| `GEMINI_MODEL` | No | Modelo por defecto (por defecto `gemini-3.8-flash`) |
+| `GEMINI_DEEP_MODEL` | No | Modelo modo profundo por defecto (por defecto `gemini-4-hydrogen`) |
+| `GOOGLE_CLOUD_PROJECT` | No | Proveedor 1B opcional · ID de proyecto GCP para Vertex AI |
+| `GOOGLE_CLOUD_LOCATION` | No | Región Vertex AI (por defecto `global`) |
+| `GOOGLE_CLOUD_CREDENTIALS_JSON` | No | Credenciales JSON de cuenta de servicio GCP para Vertex AI |
 | `OPENROUTER_API_KEY` | No | Proveedor 2 fallback gratuito (OpenRouter) |
 | `OPENROUTER_MODEL` | No | Modelo OpenRouter (por defecto `openrouter/free`) |
 | `GROQ_API_KEY` | No | Proveedor 3 fallback rápido (Groq) |

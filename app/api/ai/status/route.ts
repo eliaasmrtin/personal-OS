@@ -1,11 +1,22 @@
 import { NextResponse } from "next/server";
-import { getAIProvider, getAIProvidersStatus, getLastUsedAI } from "@/lib/ai";
+import {
+  getAIModelCatalog,
+  getAIProvider,
+  getAIProvidersStatus,
+  getDefaultModelId,
+  getLastUsedAI,
+} from "@/lib/ai";
+import { isVertexConfigured } from "@/lib/ai-providers/gemini";
 import type { AIProviderId, AIStatusResponse } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const models = getAIModelCatalog();
+  const defaultModelId = getDefaultModelId();
+  const vertexConfigured = isVertexConfigured();
+
   try {
     const provider = getAIProvider();
     const providers = getAIProvidersStatus();
@@ -17,6 +28,9 @@ export async function GET() {
       model: provider.model,
       deepModel: provider.deepModel ?? provider.model,
       providers,
+      models,
+      defaultModelId,
+      vertexConfigured,
       lastUsed,
     };
     return NextResponse.json(body);
@@ -24,6 +38,9 @@ export async function GET() {
     const body: AIStatusResponse = {
       configured: false,
       providers: getAIProvidersStatus(),
+      models,
+      defaultModelId,
+      vertexConfigured,
       lastUsed: getLastUsedAI(),
       error: err instanceof Error ? err.message : "Error al inicializar el proveedor de IA.",
     };

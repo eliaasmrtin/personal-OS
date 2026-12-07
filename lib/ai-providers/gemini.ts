@@ -1,19 +1,34 @@
 /**
  * Proveedor Gemini usando el SDK oficial @google/genai (Interactions API v1).
- * - Enrutado híbrido gratuito:
- *   - `fast` (por defecto): `GEMINI_MODEL` (`gemini-3.8-flash`) con `thinking_level: "low"` (~1 s).
- *   - `deep`: `GEMINI_DEEP_MODEL` (`gemini-4-hydrogen`) con `thinking_level: "high"` y
- *     fallback transparente a `model` si se alcanza una cuota por minuto en Free Tier.
- * - Soporta herramientas de función, ejecución Python (`code_execution`) y salida JSON estructurada.
+ * Soporta dos backends:
+ *   - Google AI Studio (`GEMINI_API_KEY`)
+ *   - Google Cloud Vertex AI (`GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_CREDENTIALS_JSON`)
+ *
+ * Modelos Gemini soportados:
+ *   - gemini-4-carbon (máxima potencia)
+ *   - gemini-4-neon (frontera equilibrado y rápido)
+ *   - gemini-4-hydrogen (rápido y económico, capa gratuita)
+ *   - gemini-3.8-flash (todoterreno rápido)
+ *   - gemini-3.5-flash-lite (ultra ligero)
  */
 import "server-only";
 import { GoogleGenAI } from "@google/genai";
 import type { AIChatRequest, AIProvider } from "../ai";
-import type { AISource, AIStreamEvent } from "../types";
+import type { AISource, AIStreamEvent, AIThinkingLevel } from "../types";
 
 const DEFAULT_MODEL = "gemini-3.8-flash";
 const DEFAULT_DEEP_MODEL = "gemini-4-hydrogen";
 const MAX_TOOL_HOPS = 4;
+
+export const GEMINI_SELECTABLE_MODELS = new Set([
+  "gemini-4-carbon",
+  "gemini-4-neon",
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+]);
+
+export type GeminiBackendMode = "aistudio" | "vertex";
 
 type InteractionsCreateParam = Parameters<GoogleGenAI["interactions"]["create"]>[0];
 type InteractionTool = NonNullable<InteractionsCreateParam["tools"]>[number];
@@ -21,6 +36,29 @@ type UserStepContent = Array<
   | { type: "text"; text: string }
   | { type: "document"; data: string; mime_type: "application/pdf" }
 >;
+
+export function parseVertexCredentials(): Record<string, unknown> | null {
+  const raw = process.env.GOOGLE_CLOUD_CREDENTIALS_JSON?.trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function isVertexConfigured(): boolean {
+  const project = process.env.GOOGLE_CLOUD_PROJECT?.trim();
+  return Boolean(project && parseVertexCredentials());
+}
+
+export function isGeminiAIStudioConfigured(): boolean {
+  return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim().length > 0;
+}
 
 export function isRateLimitError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -46,15 +84,59 @@ export function isRetryableProviderError(err: unknown): boolean {
   );
 }
 
+export function stripVertexPrefix(modelId: string): string {
+  return modelId.startsWith("vertex:") ? modelId.slice("vertex:".length) : modelId;
+}
+
+export function supportsGeminiThinking(modelName: string): boolean {
+  return modelName.startsWith("gemini-4-") || modelName === "gemini-3.8-flash";
+}
+
 export class GeminiProvider implements AIProvider {
-  readonly id = "gemini";
-  readonly label = "Google Gemini";
-  readonly model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
-  readonly deepModel = process.env.GEMINI_DEEP_MODEL || DEFAULT_DEEP_MODEL;
-  private apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
+  readonly id: "gemini" | "vertex";
+  readonly label: string;
+  readonly model: string;
+  readonly deepModel: string;
+  private readonly mode: GeminiBackendMode;
+  private readonly apiKey: string;
+
+  constructor(mode: GeminiBackendMode = "aistudio") {
+    this.mode = mode;
+    this.id = mode === "vertex" ? "vertex" : "gemini";
+    this.label = mode === "vertex" ? "Google Cloud Vertex" : "Gemini AI Studio";
+    this.apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+    this.model =
+      mode === "vertex"
+        ? process.env.GEMINI_DEEP_MODEL || "gemini-4-neon"
+        : process.env.GEMINI_MODEL || DEFAULT_MODEL;
+    this.deepModel = process.env.GEMINI_DEEP_MODEL || DEFAULT_DEEP_MODEL;
+  }
 
   isConfigured(): boolean {
+    if (this.mode === "vertex") {
+      return isVertexConfigured();
+    }
     return this.apiKey.length > 0;
+  }
+
+  private createClient(): GoogleGenAI {
+    if (this.mode === "vertex") {
+      const project = process.env.GOOGLE_CLOUD_PROJECT?.trim();
+      const location = (process.env.GOOGLE_CLOUD_LOCATION || "global").trim();
+      const credentials = parseVertexCredentials();
+      if (!project || !credentials) {
+        throw new Error(
+          "Google Cloud Vertex AI no está configurado correctamente (revisa GOOGLE_CLOUD_PROJECT y GOOGLE_CLOUD_CREDENTIALS_JSON).",
+        );
+      }
+      return new GoogleGenAI({
+        vertexai: true,
+        project,
+        location,
+        googleAuthOptions: { credentials },
+      });
+    }
+    return new GoogleGenAI({ apiKey: this.apiKey });
   }
 
   private buildUserContent(req: AIChatRequest): UserStepContent {
@@ -81,16 +163,41 @@ export class GeminiProvider implements AIProvider {
     return content;
   }
 
+  private resolveTargetModel(req: AIChatRequest): string {
+    if (req.modelId) {
+      const clean = stripVertexPrefix(req.modelId.trim());
+      if (GEMINI_SELECTABLE_MODELS.has(clean)) {
+        return clean;
+      }
+    }
+    if (req.reasoning === "deep") {
+      return this.deepModel;
+    }
+    return this.model;
+  }
+
+  private resolveThinkingLevel(req: AIChatRequest, targetModel: string): AIThinkingLevel {
+    if (req.thinkingLevel === "low" || req.thinkingLevel === "medium" || req.thinkingLevel === "high") {
+      return req.thinkingLevel;
+    }
+    if (req.reasoning === "deep") return "high";
+    if (targetModel.startsWith("gemini-4-")) return "medium";
+    return "low";
+  }
+
   private async *runWithModel(
     ai: GoogleGenAI,
     targetModel: string,
-    thinkingLevel: "low" | "high",
+    thinkingLevel: AIThinkingLevel,
     content: UserStepContent,
     req: AIChatRequest,
   ): AsyncIterable<AIStreamEvent> {
     const hasTools = Boolean(req.tools?.length) || Boolean(req.enableCodeExecution);
+    const generationConfig = supportsGeminiThinking(targetModel)
+      ? { thinking_level: thinkingLevel }
+      : undefined;
 
-    if (req.reasoning === "deep") {
+    if (req.reasoning === "deep" || thinkingLevel === "high") {
       yield { type: "status", label: `Razonando con ${targetModel}…` };
     }
 
@@ -98,7 +205,7 @@ export class GeminiProvider implements AIProvider {
       const res = await ai.interactions.create({
         model: targetModel,
         input: [{ type: "user_input", content }],
-        generation_config: { thinking_level: thinkingLevel },
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
         response_format: {
           type: "text",
           mime_type: "application/json",
@@ -116,7 +223,7 @@ export class GeminiProvider implements AIProvider {
       const stream = await ai.interactions.create({
         model: targetModel,
         input: [{ type: "user_input", content }],
-        generation_config: { thinking_level: thinkingLevel },
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
         system_instruction: req.system,
         store: false,
         stream: true,
@@ -160,7 +267,7 @@ export class GeminiProvider implements AIProvider {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         input: stepsHistory as any,
         tools: sdkTools,
-        generation_config: { thinking_level: thinkingLevel },
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
         system_instruction: req.system,
         store: false,
       });
@@ -226,7 +333,7 @@ export class GeminiProvider implements AIProvider {
         model: targetModel,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         input: stepsHistory as any,
-        generation_config: { thinking_level: thinkingLevel },
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
         system_instruction: req.system,
         store: false,
         stream: true,
@@ -240,27 +347,75 @@ export class GeminiProvider implements AIProvider {
     }
   }
 
+  private buildMetaEvent(
+    actualModel: string,
+    thinkingLevel: AIThinkingLevel,
+    fallbackFrom?: string,
+  ): AIStreamEvent {
+    return {
+      type: "meta",
+      providerId: this.id,
+      providerLabel: this.label,
+      model: actualModel,
+      modelId: this.id === "vertex" ? `vertex:${actualModel}` : actualModel,
+      thinkingLevel: actualModel.startsWith("gemini-4-") ? thinkingLevel : undefined,
+      fallbackFrom,
+    };
+  }
+
   async *streamEvents(req: AIChatRequest): AsyncIterable<AIStreamEvent> {
-    const ai = new GoogleGenAI({ apiKey: this.apiKey });
+    const ai = this.createClient();
     const content = this.buildUserContent(req);
-    const isDeep = req.reasoning === "deep";
-    const thinkingLevel = isDeep ? "high" : "low";
-    const targetModel = isDeep ? this.deepModel : this.model;
+    const targetModel = this.resolveTargetModel(req);
+    const thinkingLevel = this.resolveThinkingLevel(req, targetModel);
+    const fallbackModel =
+      this.mode === "vertex"
+        ? "gemini-4-hydrogen"
+        : this.model !== targetModel
+          ? this.model
+          : DEFAULT_MODEL;
 
     let emittedAnyText = false;
+    let emittedMeta = false;
+
     try {
       for await (const ev of this.runWithModel(ai, targetModel, thinkingLevel, content, req)) {
-        if (ev.type === "text") emittedAnyText = true;
+        if (ev.type === "text" && ev.delta) {
+          emittedAnyText = true;
+          if (!emittedMeta) {
+            emittedMeta = true;
+            yield this.buildMetaEvent(targetModel, thinkingLevel);
+          }
+        }
         yield ev;
       }
+      if (!emittedMeta) {
+        yield this.buildMetaEvent(targetModel, thinkingLevel);
+      }
     } catch (err) {
-      if (isDeep && !emittedAnyText && targetModel !== this.model && isRateLimitError(err)) {
+      const canFallbackInsideProvider =
+        !emittedAnyText &&
+        fallbackModel !== targetModel &&
+        (isRateLimitError(err) || isRetryableProviderError(err));
+
+      if (canFallbackInsideProvider) {
         yield {
           type: "status",
-          label: `Límite gratuito de ${targetModel} alcanzado; probando con ${this.model}…`,
+          label: `Límite temporal en ${targetModel}; probando con ${fallbackModel}…`,
         };
-        for await (const ev of this.runWithModel(ai, this.model, "high", content, req)) {
+        const fbThinking: AIThinkingLevel = fallbackModel.startsWith("gemini-4-")
+          ? thinkingLevel
+          : "low";
+        let fbMetaEmitted = false;
+        for await (const ev of this.runWithModel(ai, fallbackModel, fbThinking, content, req)) {
+          if (ev.type === "text" && ev.delta && !fbMetaEmitted) {
+            fbMetaEmitted = true;
+            yield this.buildMetaEvent(fallbackModel, fbThinking, targetModel);
+          }
           yield ev;
+        }
+        if (!fbMetaEmitted) {
+          yield this.buildMetaEvent(fallbackModel, fbThinking, targetModel);
         }
         return;
       }

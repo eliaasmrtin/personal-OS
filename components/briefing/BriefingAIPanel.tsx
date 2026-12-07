@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   BookmarkPlus,
+  Brain,
   Check,
   Copy,
   ExternalLink,
@@ -13,12 +14,14 @@ import {
   Square,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
-import { AIMessageExtras, ReasoningToggle } from "@/components/ui/AIMessageExtras";
-import { consumeAIStream } from "@/lib/ai-client";
+import { AIMessageExtras } from "@/components/ui/AIMessageExtras";
+import { ModelSelector } from "@/components/ui/ModelSelector";
+import { consumeAIStream, getAIRequestContext, saveAIMemory } from "@/lib/ai-client";
+import { parseMemoryTags } from "@/lib/ai-memory";
+import { useAIPreferences } from "@/lib/ai-preferences";
 import { BRIEFING_CATEGORY_MAP } from "@/lib/briefing-catalog";
 import { BRIEFING_QUICK_ACTIONS } from "@/lib/briefing-prompts";
 import type {
-  AIReasoningMode,
   AISource,
   BriefingAIRequestBody,
   BriefingNewsItem,
@@ -36,13 +39,6 @@ interface BriefingAIPanelProps {
   onClose?: () => void;
 }
 
-interface AIStatus {
-  configured: boolean;
-  label?: string;
-  model?: string;
-  deepModel?: string;
-}
-
 export function BriefingAIPanel({
   selectedNews,
   allItems,
@@ -51,22 +47,23 @@ export function BriefingAIPanel({
   onSaveAnswerToStudy,
   onClose,
 }: BriefingAIPanelProps) {
-  const [status, setStatus] = useState<AIStatus | null>(null);
-  const [reasoning, setReasoning] = useState<AIReasoningMode>("fast");
+  const {
+    status,
+    models,
+    modelId,
+    thinkingLevel,
+    reasoning,
+    setModelId,
+    setThinkingLevel,
+  } = useAIPreferences();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [rememberedIds, setRememberedIds] = useState<Set<string>>(new Set());
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    fetch("/api/ai/status")
-      .then((r) => r.json())
-      .then((d: AIStatus) => setStatus(d))
-      .catch(() => setStatus({ configured: false }));
-  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -97,6 +94,8 @@ export function BriefingAIPanel({
     abortRef.current = controller;
 
     try {
+      const { headers, memories } = await getAIRequestContext();
+
       const body: BriefingAIRequestBody = {
         messages: history.map((m) => ({ role: m.role, content: m.content })),
         action: opts?.action,
@@ -104,11 +103,14 @@ export function BriefingAIPanel({
         allItems,
         executiveSummary,
         reasoning,
+        modelId,
+        thinkingLevel,
+        memories,
       };
 
       const res = await fetch("/api/ai/briefing", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -121,15 +123,21 @@ export function BriefingAIPanel({
       let streamErr: string | null = null;
       const finalText = await consumeAIStream(res, {
         onText: (fullText) => {
+          const { cleanText } = parseMemoryTags(fullText);
           setMessages((prev) =>
             prev.map((m) =>
-              m.id === assistantId ? { ...m, content: fullText, statusLabel: undefined } : m,
+              m.id === assistantId ? { ...m, content: cleanText, statusLabel: undefined } : m,
             ),
           );
         },
         onStatus: (label) => {
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, statusLabel: label } : m)),
+          );
+        },
+        onMeta: (meta) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, modelMeta: meta } : m)),
           );
         },
         onSources: (sources: AISource[]) => {
@@ -146,7 +154,19 @@ export function BriefingAIPanel({
         throw new Error(streamErr);
       }
 
-      if (!finalText.trim()) {
+      const parsed = parseMemoryTags(finalText);
+      if (parsed.memories.length > 0) {
+        await Promise.all(parsed.memories.map((m) => saveAIMemory(m)));
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? { ...m, content: parsed.cleanText, savedMemories: parsed.memories }
+              : m,
+          ),
+        );
+      }
+
+      if (!parsed.cleanText.trim()) {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId
@@ -186,42 +206,55 @@ export function BriefingAIPanel({
     setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1500);
   }
 
+  async function handleRememberMessage(id: string, text: string) {
+    const clean = text.trim().slice(0, 500);
+    if (!clean) return;
+    await saveAIMemory({ category: "preferencias", content: clean });
+    setRememberedIds((prev) => new Set(prev).add(id));
+  }
+
   const catColor = selectedNews ? BRIEFING_CATEGORY_MAP[selectedNews.categoria]?.color : undefined;
-  const activeModel = reasoning === "deep" ? (status?.deepModel ?? status?.model) : status?.model;
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-canvas">
       {/* Cabecera */}
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-white/[0.06]">
-        <div className="min-w-0">
+      <div className="px-3.5 py-2.5 border-b border-white/[0.06] space-y-2">
+        <div className="flex items-center justify-between gap-2">
           <div className="text-[13px] font-semibold text-label truncate">Profundizar con IA</div>
-          <div className="text-[10.5px] font-mono text-label-3 truncate">
-            {status?.configured ? `${status.label ?? "IA"} · ${activeModel}` : "Clave API pendiente"}
+          <div className="flex items-center gap-1">
+            {messages.length > 0 && !streaming && (
+              <button
+                type="button"
+                onClick={() => setMessages([])}
+                title="Reiniciar conversación"
+                className="rounded-md p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                title="Ocultar panel"
+                className="rounded-md p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
+              >
+                <PanelRightClose className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
-          <ReasoningToggle value={reasoning} onChange={setReasoning} disabled={streaming} />
-          {messages.length > 0 && !streaming && (
-            <button
-              type="button"
-              onClick={() => setMessages([])}
-              title="Reiniciar conversación"
-              className="rounded-md p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              title="Ocultar panel"
-              className="rounded-md p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
-            >
-              <PanelRightClose className="w-4 h-4" />
-            </button>
-          )}
-        </div>
+
+        <ModelSelector
+          variant="pill"
+          align="left"
+          models={models}
+          modelId={modelId}
+          thinkingLevel={thinkingLevel}
+          onSelectModel={setModelId}
+          onSelectThinking={setThinkingLevel}
+          disabled={streaming}
+        />
       </div>
 
       {/* Aviso si falta GEMINI_API_KEY */}
@@ -337,8 +370,27 @@ export function BriefingAIPanel({
                 )}
               >
                 {msg.role === "user" ? (
-                  <div className="whitespace-pre-wrap leading-relaxed">
-                    {msg.label ? <span className="font-medium text-label">{msg.label}</span> : msg.content}
+                  <div className="space-y-1.5">
+                    <div className="whitespace-pre-wrap leading-relaxed">
+                      {msg.label ? <span className="font-medium text-label">{msg.label}</span> : msg.content}
+                    </div>
+                    {!msg.label && msg.content.trim().length > 0 && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => void handleRememberMessage(msg.id, msg.content)}
+                          className={cn(
+                            "inline-flex items-center gap-1 text-[10.5px] transition-colors",
+                            rememberedIds.has(msg.id)
+                              ? "text-sys-purple"
+                              : "text-label-3 hover:text-label",
+                          )}
+                        >
+                          <Brain className="w-3 h-3" />
+                          <span>{rememberedIds.has(msg.id) ? "Recordado" : "Recordar esto"}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -352,6 +404,8 @@ export function BriefingAIPanel({
                       statusLabel={msg.statusLabel}
                       isStreaming={isLastAssistant}
                       sources={msg.sources}
+                      savedMemories={msg.savedMemories}
+                      modelMeta={msg.modelMeta}
                     />
 
                     {msg.content && !msg.error && !streaming && (
@@ -379,6 +433,20 @@ export function BriefingAIPanel({
                             <span>Guardar en Estudio</span>
                           </button>
                         )}
+
+                        <button
+                          type="button"
+                          onClick={() => void handleRememberMessage(msg.id, msg.content)}
+                          className={cn(
+                            "inline-flex items-center gap-1 text-[11px] transition-colors",
+                            rememberedIds.has(msg.id)
+                              ? "text-sys-purple"
+                              : "text-label-3 hover:text-label",
+                          )}
+                        >
+                          <Brain className="w-3 h-3" />
+                          <span>{rememberedIds.has(msg.id) ? "Recordado" : "Recordar esto"}</span>
+                        </button>
                       </div>
                     )}
                   </div>

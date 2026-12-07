@@ -8,6 +8,9 @@
 import type {
   Account,
   AccountInput,
+  AIMemory,
+  AIMemoryInput,
+  AIMemoryPatch,
   BriefingPreferences,
   BriefingPreferencesInput,
   DailyBriefing,
@@ -119,6 +122,12 @@ export interface Repository {
   createExam(input: ExamInput): Promise<Exam>;
   updateExam(id: string, patch: ExamPatch): Promise<Exam>;
   deleteExam(id: string): Promise<void>;
+
+  // Memoria persistente de IA
+  listMemories(): Promise<AIMemory[]>;
+  createMemory(input: AIMemoryInput): Promise<AIMemory>;
+  updateMemory(id: string, patch: AIMemoryPatch): Promise<AIMemory>;
+  deleteMemory(id: string): Promise<void>;
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;

@@ -1,7 +1,14 @@
 "use client";
 
-import { Check, ExternalLink, LoaderCircle, Send, Trash2, Undo2, X } from "lucide-react";
-import type { AIReasoningMode, AISource, ChatActionItem } from "@/lib/types";
+import { Brain, Check, ExternalLink, LoaderCircle, Send, Trash2, Undo2, X } from "lucide-react";
+import type {
+  AIMemoryContextItem,
+  AIMessageModelMeta,
+  AIReasoningMode,
+  AISource,
+  AIThinkingLevel,
+  ChatActionItem,
+} from "@/lib/types";
 import { cn, sanitizeExternalUrl } from "@/lib/utils";
 
 export function ReasoningToggle({
@@ -63,9 +70,18 @@ interface AIMessageExtrasProps {
   isStreaming?: boolean;
   actions?: ChatActionItem[];
   sources?: AISource[];
+  savedMemories?: AIMemoryContextItem[];
+  modelMeta?: AIMessageModelMeta;
   onUndoAction?: (actionId: string) => void;
   onConfirmAction?: (actionId: string) => void;
   onCancelAction?: (actionId: string) => void;
+}
+
+function formatThinkingBadge(level?: AIThinkingLevel): string | null {
+  if (!level) return null;
+  if (level === "high") return "Profundo";
+  if (level === "medium") return "Normal";
+  return "Rápido";
 }
 
 export function AIMessageExtras({
@@ -73,14 +89,17 @@ export function AIMessageExtras({
   isStreaming,
   actions,
   sources,
+  savedMemories,
+  modelMeta,
   onUndoAction,
   onConfirmAction,
   onCancelAction,
 }: AIMessageExtrasProps) {
   const hasActions = Boolean(actions && actions.length > 0);
   const hasSources = Boolean(sources && sources.length > 0);
+  const hasMemories = Boolean(savedMemories && savedMemories.length > 0);
 
-  if (!statusLabel && !hasActions && !hasSources) return null;
+  if (!statusLabel && !hasActions && !hasSources && !hasMemories && !modelMeta) return null;
 
   return (
     <div className="space-y-2 pt-1">
@@ -241,6 +260,40 @@ export function AIMessageExtras({
               );
             })}
           </div>
+        </div>
+      )}
+      {hasMemories && (
+        <div className="flex flex-wrap gap-1.5 pt-0.5">
+          {savedMemories!.map((mem, idx) => (
+            <span
+              key={`${mem.category}_${idx}`}
+              className="inline-flex items-center gap-1.5 rounded-full bg-sys-purple/12 border border-sys-purple/25 px-2.5 py-0.5 text-[10.5px] text-label-2"
+              title={`Guardado en categoría ${mem.category}`}
+            >
+              <Brain className="w-3 h-3 text-sys-purple shrink-0" />
+              <span className="truncate max-w-[260px]">
+                Guardado en memoria: <span className="text-label">{mem.content}</span>
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {!isStreaming && modelMeta && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-label-3 pt-0.5">
+          <span>
+            {modelMeta.providerLabel} · {modelMeta.model}
+          </span>
+          {formatThinkingBadge(modelMeta.thinkingLevel) && (
+            <span className="rounded px-1.5 py-0 bg-surface border border-white/[0.07]">
+              {formatThinkingBadge(modelMeta.thinkingLevel)}
+            </span>
+          )}
+          {modelMeta.fallbackFrom && (
+            <span className="text-sys-orange">
+              · Fallback desde {modelMeta.fallbackFrom}
+            </span>
+          )}
         </div>
       )}
     </div>

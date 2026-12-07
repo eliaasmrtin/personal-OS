@@ -516,6 +516,34 @@ drop policy if exists "notification_preferences_owner" on public.notification_pr
 create policy "notification_preferences_owner" on public.notification_preferences
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+-- =============================================================================
+-- Memoria Persistente de IA (ai_memories)
+-- =============================================================================
+
+create table if not exists public.ai_memories (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  category    text not null default 'preferencias' check (category in ('perfil', 'estudios', 'economia', 'preferencias')),
+  content     text not null check (char_length(content) between 1 and 1000),
+  active      boolean not null default true,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+create index if not exists ai_memories_user_active_idx
+  on public.ai_memories (user_id, active, updated_at desc);
+
+drop trigger if exists ai_memories_updated_at on public.ai_memories;
+create trigger ai_memories_updated_at
+  before update on public.ai_memories
+  for each row execute function public.set_updated_at();
+
+alter table public.ai_memories enable row level security;
+
+drop policy if exists "ai_memories_owner" on public.ai_memories;
+create policy "ai_memories_owner" on public.ai_memories
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
 -- -----------------------------------------------------------------------------
 -- Permisos explícitos para roles de PostgREST (proyectos Supabase con grants restringidos)
 -- -----------------------------------------------------------------------------
@@ -535,6 +563,7 @@ grant select, insert, update, delete on table
   public.study_stats,
   public.exams,
   public.push_subscriptions,
-  public.notification_preferences
+  public.notification_preferences,
+  public.ai_memories
   to authenticated, service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;

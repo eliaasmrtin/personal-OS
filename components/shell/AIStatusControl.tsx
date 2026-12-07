@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowRight,
+  Brain,
   CalendarDays,
   LogOut,
   RefreshCw,
@@ -11,9 +12,14 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
+import { AIMemoryModal } from "@/components/shell/AIMemoryModal";
 import { Modal } from "@/components/ui/Modal";
+import { ModelSelector } from "@/components/ui/ModelSelector";
 import { AI_LAST_USED_EVENT, AI_LAST_USED_STORAGE_KEY } from "@/lib/ai-client";
+import { AI_MEMORIES_UPDATED_EVENT } from "@/lib/ai-memory";
+import { useAIPreferences } from "@/lib/ai-preferences";
 import { dispatchOpenFileSearch } from "@/lib/file-search";
+import { getRepository } from "@/lib/storage";
 import type {
   AILastUsedInfo,
   AIStatusResponse,
@@ -29,21 +35,43 @@ interface AIStatusControlProps {
 const DEFAULT_AI_STATUS: AIStatusResponse = {
   configured: false,
   providers: [
-    { id: "gemini", label: "Google Gemini", model: "gemini-3.8-flash", configured: false, supportsPdf: true, priority: 1 },
-    { id: "openrouter", label: "OpenRouter", model: "openrouter/free", configured: false, supportsPdf: false, priority: 2 },
-    { id: "groq", label: "Groq", model: "openai/gpt-oss-120b", configured: false, supportsPdf: false, priority: 3 },
-    { id: "ollama", label: "Ollama (local)", model: "llama3.2", configured: false, supportsPdf: false, priority: 4 },
+    { id: "gemini", label: "Gemini AI Studio", model: "gemini-3.8-flash", configured: false, supportsPdf: true, priority: 1 },
+    { id: "vertex", label: "Google Cloud Vertex", model: "gemini-4-neon", configured: false, supportsPdf: true, priority: 2 },
+    { id: "openrouter", label: "OpenRouter", model: "openrouter/free", configured: false, supportsPdf: false, priority: 3 },
+    { id: "groq", label: "Groq", model: "openai/gpt-oss-120b", configured: false, supportsPdf: false, priority: 4 },
+    { id: "ollama", label: "Ollama (local)", model: "llama3.2", configured: false, supportsPdf: false, priority: 5 },
   ],
+  models: [],
   lastUsed: null,
 };
 
 export function AIStatusControl({ variant, collapsed = false }: AIStatusControlProps) {
   const [open, setOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [activeMemoryCount, setActiveMemoryCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [aiStatus, setAiStatus] = useState<AIStatusResponse>(DEFAULT_AI_STATUS);
   const [googleStatus, setGoogleStatus] = useState<GoogleConnectionStatus | null>(null);
   const [clientLastUsed, setClientLastUsed] = useState<AILastUsedInfo | null>(null);
+  const {
+    models,
+    modelId,
+    thinkingLevel,
+    setModelId,
+    setThinkingLevel,
+    refreshStatus: refreshPrefsStatus,
+  } = useAIPreferences();
+
+  const fetchMemoryCount = useCallback(async () => {
+    try {
+      const repo = await getRepository();
+      const list = await repo.listMemories();
+      setActiveMemoryCount(list.filter((m) => m.active).length);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const fetchStatus = useCallback(async () => {
     setLoading(true);
@@ -81,6 +109,7 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
       }
       if (active) {
         await fetchStatus();
+        await fetchMemoryCount();
       }
     }
 
@@ -90,17 +119,24 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
       const detail = (e as CustomEvent<AILastUsedInfo>).detail;
       if (detail) setClientLastUsed(detail);
     };
+    const onMemoryUpdated = () => {
+      void fetchMemoryCount();
+    };
 
     window.addEventListener(AI_LAST_USED_EVENT, onLastUsed);
+    window.addEventListener(AI_MEMORIES_UPDATED_EVENT, onMemoryUpdated);
     return () => {
       active = false;
       window.removeEventListener(AI_LAST_USED_EVENT, onLastUsed);
+      window.removeEventListener(AI_MEMORIES_UPDATED_EVENT, onMemoryUpdated);
     };
-  }, [fetchStatus]);
+  }, [fetchStatus, fetchMemoryCount]);
 
   function handleOpen() {
     setOpen(true);
     void fetchStatus();
+    void fetchMemoryCount();
+    void refreshPrefsStatus();
   }
 
   async function handleLogout() {
@@ -213,6 +249,44 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
               <ArrowRight className="w-3.5 h-3.5 text-label-3" />
             </button>
           )}
+
+          {/* Selector de modelo preferido + razonamiento */}
+          <div className="space-y-2">
+            <span className="text-[11px] font-mono uppercase tracking-[0.1em] text-label-3">
+              Modelo preferido por defecto
+            </span>
+            <ModelSelector
+              variant="panel"
+              models={models.length > 0 ? models : aiStatus.models}
+              modelId={modelId}
+              thinkingLevel={thinkingLevel}
+              onSelectModel={setModelId}
+              onSelectThinking={setThinkingLevel}
+            />
+          </div>
+
+          {/* Gestor de Memoria Persistente */}
+          <div className="rounded-xl bg-surface border border-white/[0.07] px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Brain className="w-4 h-4 text-sys-purple shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-label truncate">
+                  Memoria persistente
+                </div>
+                <div className="text-[11px] text-label-3 truncate">
+                  {activeMemoryCount} recuerdo{activeMemoryCount === 1 ? "" : "s"} activo{activeMemoryCount === 1 ? "" : "s"}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMemoryOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-elevated-2 border border-white/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-label transition-colors shrink-0"
+            >
+              <span>Gestionar</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
 
           {/* Último proveedor que respondió */}
           <div className="rounded-xl bg-surface border border-white/[0.07] p-3.5 space-y-1.5">
@@ -356,6 +430,8 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
           </div>
         </div>
       </Modal>
+
+      <AIMemoryModal open={memoryOpen} onClose={() => setMemoryOpen(false)} />
     </>
   );
 }

@@ -12,6 +12,9 @@ import {
   Wand2,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
+import { ModelSelector } from "@/components/ui/ModelSelector";
+import { getAIRequestContext } from "@/lib/ai-client";
+import { useAIPreferences } from "@/lib/ai-preferences";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import { MAX_AI_PDF_BYTES, type Repository } from "@/lib/storage";
 import type {
@@ -124,6 +127,15 @@ function AIFlashcardsModalBody({
       ? `Flashcards · ${note.title || "Apunte"}`
       : "Flashcards IA";
 
+  const {
+    models,
+    modelId,
+    selectedModel,
+    thinkingLevel,
+    reasoning,
+    setModelId,
+    setThinkingLevel,
+  } = useAIPreferences();
   const [countMode, setCountMode] = useState<"auto" | "manual">("auto");
   const [manualCount, setManualCount] = useState("10");
   const [focus, setFocus] = useState("");
@@ -189,16 +201,21 @@ function AIFlashcardsModalBody({
         pdfPayload = { name: pdf.name, base64 };
       }
 
+      const { headers, memories } = await getAIRequestContext();
+
       const res = await fetch("/api/ai/flashcards", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           subjectName: subject?.name,
           note: note ? { title: note.title, content: note.content } : null,
           pdf: pdfPayload,
           count: countPayload,
           focus: focus.trim() || undefined,
-          reasoning: "deep",
+          reasoning: reasoning === "fast" ? "deep" : reasoning,
+          modelId,
+          thinkingLevel,
+          memories,
         }),
       });
 
@@ -334,7 +351,7 @@ function AIFlashcardsModalBody({
               {loading ? (
                 <>
                   <LoaderCircle className="w-3.5 h-3.5 animate-spin" />
-                  <span>Generando con Hydrogen…</span>
+                  <span>Generando…</span>
                 </>
               ) : (
                 <>
@@ -345,11 +362,23 @@ function AIFlashcardsModalBody({
             </button>
           </div>
 
-          <p className="text-[11px] text-label-3">
-            {countMode === "auto"
-              ? "Predeterminado: Gemini 4 Hydrogen decidirá cuántas flashcards crear según el contenido."
-              : "La IA usará este número como referencia aproximada (Gemini 4 Hydrogen)."}
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-label-3">
+              {countMode === "auto"
+                ? `Predeterminado: ${selectedModel?.label ?? "la IA"} decidirá cuántas flashcards crear según el contenido.`
+                : `La IA usará este número como referencia aproximada (${selectedModel?.label ?? "IA"}).`}
+            </p>
+            <ModelSelector
+              variant="pill"
+              align="right"
+              models={models}
+              modelId={modelId}
+              thinkingLevel={thinkingLevel}
+              onSelectModel={setModelId}
+              onSelectThinking={setThinkingLevel}
+              disabled={loading}
+            />
+          </div>
 
           <input
             type="text"

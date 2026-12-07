@@ -20,7 +20,8 @@ import {
 } from "recharts";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { AIMessageExtras } from "@/components/ui/AIMessageExtras";
-import { consumeAIStream } from "@/lib/ai-client";
+import { consumeAIStream, getAIRequestContext } from "@/lib/ai-client";
+import { getStoredAIPreferences, thinkingToReasoning } from "@/lib/ai-preferences";
 import { formatEur, formatNativePrice, formatPct } from "@/lib/finance-catalog";
 import type {
   AISource,
@@ -237,6 +238,8 @@ export function AssetExplorer({
     ].join("\n");
 
     try {
+      const { headers, memories } = await getAIRequestContext();
+      const prefs = getStoredAIPreferences();
       const body: FinanceAIRequestBody = {
         messages: [
           {
@@ -246,11 +249,15 @@ export function AssetExplorer({
         ],
         action: "asset_analysis",
         summary: assetBlock,
+        reasoning: thinkingToReasoning(prefs.thinkingLevel),
+        modelId: prefs.modelId || undefined,
+        thinkingLevel: prefs.thinkingLevel,
+        memories,
       };
 
       const res = await fetch("/api/ai/finance", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(body),
         signal: controller.signal,
       });

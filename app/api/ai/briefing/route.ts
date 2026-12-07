@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAIProvider, sanitizeAIErrorMessage, toNDJSONStream, type AIMessage } from "@/lib/ai";
+import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import {
   MARKET_LOOKUP_TOOL_DEFINITION,
   tryHandleWebTool,
@@ -94,11 +95,19 @@ export async function POST(req: Request) {
 
   const tools = [...WEB_TOOL_DEFINITIONS, MARKET_LOOKUP_TOOL_DEFINITION];
 
+  const memories = await loadUserMemoriesForRequest(req, body.memories);
+  const memoryBlock = buildMemorySystemBlock(memories, !body.action);
+  if (memoryBlock) {
+    contextBlocks.push(memoryBlock);
+  }
+
   const stream = toNDJSONStream(
     provider.streamEvents({
       system: contextBlocks.join("\n\n"),
       messages,
-      reasoning: body.reasoning ?? "fast",
+      reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
+      modelId: body.modelId,
+      thinkingLevel: body.thinkingLevel,
       enableCodeExecution: true,
       tools,
       onToolCall: async (call) => {

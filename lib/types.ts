@@ -54,6 +54,59 @@ export type ChatRole = "user" | "assistant";
 
 export type AIReasoningMode = "fast" | "deep";
 
+export type AIThinkingLevel = "low" | "medium" | "high";
+
+export type AIModelTier = "max" | "balanced" | "fast";
+
+export type AIMemoryCategory = "perfil" | "estudios" | "economia" | "preferencias";
+
+export interface AIMemory {
+  id: string;
+  category: AIMemoryCategory;
+  content: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AIMemoryInput {
+  category: AIMemoryCategory;
+  content: string;
+  active?: boolean;
+}
+
+export type AIMemoryPatch = Partial<AIMemoryInput>;
+
+export interface AIMemoryContextItem {
+  category: AIMemoryCategory;
+  content: string;
+}
+
+export interface AIModelCatalogItem {
+  id: string;
+  apiModel: string;
+  providerId: AIProviderId;
+  providerGroup: "vertex" | "gemini" | "other";
+  providerLabel: string;
+  label: string;
+  description: string;
+  tier: AIModelTier;
+  tierLabel: string;
+  supportsThinking: boolean;
+  supportsPdf: boolean;
+  configured: boolean;
+  recommended?: boolean;
+}
+
+export interface AIMessageModelMeta {
+  providerId: AIProviderId;
+  providerLabel: string;
+  model: string;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
+  fallbackFrom?: string;
+}
+
 export interface AISource {
   title: string;
   url: string;
@@ -77,6 +130,8 @@ export interface ChatMessage {
   sources?: AISource[];
   actions?: ChatActionItem[];
   statusLabel?: string;
+  modelMeta?: AIMessageModelMeta;
+  savedMemories?: AIMemoryContextItem[];
 }
 
 export type StudyAction = "summarize" | "explain_formula" | "exam_questions" | "improve_latex";
@@ -90,6 +145,9 @@ export interface StudyRequestBody {
   pdf?: { name: string; base64: string } | null;
   subjectName?: string;
   reasoning?: AIReasoningMode;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
+  memories?: AIMemoryContextItem[];
   catalog?: {
     subjects: { id: string; name: string }[];
     notes: { id: string; title: string }[];
@@ -195,6 +253,9 @@ export interface FinanceAIRequestBody {
   action?: FinanceAction;
   summary: string;
   reasoning?: AIReasoningMode;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
+  memories?: AIMemoryContextItem[];
 }
 
 // -----------------------------------------------------------------------------
@@ -409,6 +470,8 @@ export type AIStreamEvent =
       providerId: AIProviderId;
       providerLabel: string;
       model: string;
+      modelId?: string;
+      thinkingLevel?: AIThinkingLevel;
       fallbackFrom?: string;
     }
   | { type: "text"; delta: string }
@@ -420,7 +483,7 @@ export type AIStreamEvent =
 // Proveedores de IA Multi-Proveedor
 // -----------------------------------------------------------------------------
 
-export type AIProviderId = "gemini" | "openrouter" | "groq" | "ollama";
+export type AIProviderId = "vertex" | "gemini" | "openrouter" | "groq" | "ollama";
 
 export interface AIProviderStatusItem {
   id: AIProviderId;
@@ -435,6 +498,8 @@ export interface AILastUsedInfo {
   providerId: AIProviderId;
   providerLabel: string;
   model: string;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
   timestamp: string;
   fallbackFrom?: string;
 }
@@ -446,6 +511,9 @@ export interface AIStatusResponse {
   model?: string;
   deepModel?: string;
   providers: AIProviderStatusItem[];
+  models: AIModelCatalogItem[];
+  defaultModelId?: string;
+  vertexConfigured?: boolean;
   lastUsed: AILastUsedInfo | null;
   error?: string;
 }
@@ -557,6 +625,9 @@ export interface BriefingAIRequestBody {
   allItems?: BriefingNewsItem[];
   executiveSummary?: string;
   reasoning?: AIReasoningMode;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
+  memories?: AIMemoryContextItem[];
 }
 
 // -----------------------------------------------------------------------------
@@ -644,6 +715,9 @@ export interface WorkspaceAIRequestBody {
   naturalText?: string;
   timeZone?: string;
   reasoning?: AIReasoningMode;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
+  memories?: AIMemoryContextItem[];
 }
 
 // -----------------------------------------------------------------------------
@@ -799,12 +873,17 @@ export interface FlashcardsAIRequestBody {
   count?: number | null;
   focus?: string;
   reasoning?: AIReasoningMode;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
+  memories?: AIMemoryContextItem[];
 }
 
 export interface FlashcardsAIResponse {
   blocks: GeneratedFlashcardBlock[];
   providerLabel?: string;
   model?: string;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
 }
 
 // -----------------------------------------------------------------------------

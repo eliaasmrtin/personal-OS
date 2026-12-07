@@ -12,6 +12,10 @@ import type {
   Account,
   AccountInput,
   AccountType,
+  AIMemory,
+  AIMemoryCategory,
+  AIMemoryInput,
+  AIMemoryPatch,
   AssetCategory,
   BriefingCategory,
   BriefingFeedSource,
@@ -192,6 +196,14 @@ interface StudyStatsRow {
   total_reviews: number;
   today_reviews: number;
   today_date: string | null;
+  updated_at: string;
+}
+interface AIMemoryRow {
+  id: string;
+  category: AIMemoryCategory;
+  content: string;
+  active: boolean;
+  created_at: string;
   updated_at: string;
 }
 
@@ -1211,5 +1223,70 @@ export class SupabaseRepository implements Repository {
 
   async deleteExam(id: string): Promise<void> {
     check(await this.sb.from("exams").delete().eq("id", id));
+  }
+
+  async listMemories(): Promise<AIMemory[]> {
+    const rows = check<AIMemoryRow[]>(
+      await this.sb.from("ai_memories").select("*").order("updated_at", { ascending: false }),
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      category: r.category,
+      content: r.content,
+      active: Boolean(r.active),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  async createMemory(input: AIMemoryInput): Promise<AIMemory> {
+    const content = input.content.trim().slice(0, 1000);
+    if (!content) throw new Error("El recuerdo no puede estar vacío.");
+    const row = check<AIMemoryRow>(
+      await this.sb
+        .from("ai_memories")
+        .insert({
+          user_id: await this.userId(),
+          category: input.category,
+          content,
+          active: input.active ?? true,
+        })
+        .select()
+        .single(),
+    );
+    return {
+      id: row.id,
+      category: row.category,
+      content: row.content,
+      active: Boolean(row.active),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async updateMemory(id: string, patch: AIMemoryPatch): Promise<AIMemory> {
+    const payload: Record<string, unknown> = {};
+    if (patch.category !== undefined) payload.category = patch.category;
+    if (patch.content !== undefined) {
+      const trimmed = patch.content.trim().slice(0, 1000);
+      if (trimmed) payload.content = trimmed;
+    }
+    if (patch.active !== undefined) payload.active = patch.active;
+
+    const row = check<AIMemoryRow>(
+      await this.sb.from("ai_memories").update(payload).eq("id", id).select().single(),
+    );
+    return {
+      id: row.id,
+      category: row.category,
+      content: row.content,
+      active: Boolean(row.active),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async deleteMemory(id: string): Promise<void> {
+    check(await this.sb.from("ai_memories").delete().eq("id", id));
   }
 }

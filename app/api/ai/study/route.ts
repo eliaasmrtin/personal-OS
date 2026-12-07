@@ -7,6 +7,7 @@ import {
   type AIMessage,
 } from "@/lib/ai";
 import { STUDY_DATA_TOOLS, tryHandleStudyDataTool } from "@/lib/ai-action-tools";
+import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import { tryHandleWebTool, WEB_TOOL_DEFINITIONS } from "@/lib/ai-web-tools";
 import { actionInstruction, STUDY_SYSTEM_PROMPT } from "@/lib/study-prompts";
 import type { StudyRequestBody } from "@/lib/types";
@@ -127,12 +128,20 @@ export async function POST(req: Request) {
   // en chat libre activamos búsqueda web + ejecución Python + herramientas de edición híbrida.
   const enableAgenticTools = !body.action;
 
+  const memories = await loadUserMemoriesForRequest(req, body.memories);
+  const memoryBlock = buildMemorySystemBlock(memories, enableAgenticTools);
+  if (memoryBlock) {
+    contextBlocks.push(memoryBlock);
+  }
+
   const stream = toNDJSONStream(
     provider.streamEvents({
       system: contextBlocks.join("\n\n"),
       messages,
       attachments,
-      reasoning: body.reasoning ?? "fast",
+      reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
+      modelId: body.modelId,
+      thinkingLevel: body.thinkingLevel,
       enableCodeExecution: enableAgenticTools,
       tools: enableAgenticTools ? [...WEB_TOOL_DEFINITIONS, ...STUDY_DATA_TOOLS] : undefined,
       onToolCall: enableAgenticTools

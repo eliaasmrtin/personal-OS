@@ -5,6 +5,7 @@ import {
   type AIAttachment,
   type AIMessage,
 } from "@/lib/ai";
+import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import type {
   FlashcardsAIRequestBody,
@@ -152,6 +153,11 @@ export async function POST(req: Request) {
   if (body.subjectName?.trim()) {
     systemParts.push(`Asignatura: ${body.subjectName.trim()}`);
   }
+  const memories = await loadUserMemoriesForRequest(req, body.memories);
+  const memoryBlock = buildMemorySystemBlock(memories, false);
+  if (memoryBlock) {
+    systemParts.push(memoryBlock);
+  }
 
   const userParts: string[] = [
     targetCount !== null
@@ -200,19 +206,25 @@ export async function POST(req: Request) {
   let rawText = "";
   let providerLabel: string | undefined;
   let model: string | undefined;
+  let modelId: string | undefined;
+  let thinkingLevel = body.thinkingLevel;
 
   try {
     for await (const ev of provider.streamEvents({
       system: systemParts.join("\n\n"),
       messages,
       attachments,
-      reasoning: body.reasoning ?? "deep",
+      reasoning: body.reasoning ?? (body.thinkingLevel === "low" ? "fast" : "deep"),
+      modelId: body.modelId,
+      thinkingLevel: body.thinkingLevel,
       responseSchema: RESPONSE_SCHEMA,
       signal: req.signal,
     })) {
       if (ev.type === "meta") {
         providerLabel = ev.providerLabel;
         model = ev.model;
+        modelId = ev.modelId;
+        thinkingLevel = ev.thinkingLevel ?? thinkingLevel;
       } else if (ev.type === "text") {
         rawText += ev.delta;
       } else if (ev.type === "error") {
@@ -288,6 +300,8 @@ export async function POST(req: Request) {
     blocks,
     providerLabel,
     model,
+    modelId,
+    thinkingLevel,
   };
 
   return NextResponse.json(response);

@@ -2,15 +2,21 @@
  * Servicio de IA agnóstico multi-proveedor con fallback automático (solo servidor).
  *
  * Orden de prioridad por defecto:
- *   1. Google Gemini (`GEMINI_API_KEY`, soporta PDFs nativamente)
- *   2. OpenRouter (`OPENROUTER_API_KEY`, fallback gratuito compatible con OpenAI)
- *   3. Groq (`GROQ_API_KEY`, fallback rápido compatible con OpenAI)
- *   4. Ollama (`OLLAMA_BASE_URL`, modelo local opcional)
+ *   1. Google Gemini AI Studio (`GEMINI_API_KEY`, soporta PDFs nativamente)
+ *   2. Google Cloud Vertex AI (`GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_CREDENTIALS_JSON`, PDF nativo)
+ *   3. OpenRouter (`OPENROUTER_API_KEY`, fallback gratuito compatible con OpenAI)
+ *   4. Groq (`GROQ_API_KEY`, fallback rápido compatible con OpenAI)
+ *   5. Ollama (`OLLAMA_BASE_URL`, modelo local opcional)
  *
  * Las rutas /api/ai/* dependen únicamente de la interfaz `AIProvider`.
  */
 import "server-only";
-import { GeminiProvider } from "./ai-providers/gemini";
+import {
+  GeminiProvider,
+  isGeminiAIStudioConfigured,
+  isRetryableProviderError,
+  isVertexConfigured,
+} from "./ai-providers/gemini";
 import {
   createGroqProvider,
   createOllamaProvider,
@@ -18,11 +24,13 @@ import {
 } from "./ai-providers/openai-compatible";
 import type {
   AILastUsedInfo,
+  AIModelCatalogItem,
   AIProviderId,
   AIProviderStatusItem,
   AIReasoningMode,
   AISource,
   AIStreamEvent,
+  AIThinkingLevel,
   ClientAIAction,
 } from "./types";
 
@@ -65,6 +73,8 @@ export interface AIChatRequest {
   messages: AIMessage[];
   attachments?: AIAttachment[];
   reasoning?: AIReasoningMode;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
   enableCodeExecution?: boolean;
   responseSchema?: Record<string, unknown>;
   tools?: AIToolDefinition[];
@@ -89,6 +99,7 @@ export function sanitizeAIErrorMessage(err: unknown): string {
   const envSecrets = [
     process.env.GEMINI_API_KEY,
     process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_CLOUD_CREDENTIALS_JSON,
     process.env.OPENROUTER_API_KEY,
     process.env.GROQ_API_KEY,
     process.env.APP_ACCESS_PASSWORD,
@@ -100,6 +111,7 @@ export function sanitizeAIErrorMessage(err: unknown): string {
     }
   }
   msg = msg
+    .replace(/-----BEGIN[\s\S]*?PRIVATE KEY-----/g, "[REDACTED_KEY]")
     .replace(/AIza[A-Za-z0-9_-]{10,}/g, "[REDACTED]")
     .replace(/\bsk-[A-Za-z0-9_-]{10,}/g, "[REDACTED]")
     .replace(/\bgsk_[A-Za-z0-9_-]{10,}/g, "[REDACTED]")
@@ -120,10 +132,11 @@ export class AIConfigError extends Error {
 
 type ProviderFactory = () => AIProvider;
 
-const DEFAULT_ORDER: AIProviderId[] = ["gemini", "openrouter", "groq", "ollama"];
+const DEFAULT_ORDER: AIProviderId[] = ["gemini", "vertex", "openrouter", "groq", "ollama"];
 
 const registry: Record<AIProviderId, ProviderFactory> = {
-  gemini: () => new GeminiProvider(),
+  gemini: () => new GeminiProvider("aistudio"),
+  vertex: () => new GeminiProvider("vertex"),
   openrouter: () => createOpenRouterProvider(),
   groq: () => createGroqProvider(),
   ollama: () => createOllamaProvider(),
@@ -147,7 +160,23 @@ export function getLastUsedAI(): AILastUsedInfo | null {
 }
 
 function isKnownProviderId(value: string): value is AIProviderId {
-  return value === "gemini" || value === "openrouter" || value === "groq" || value === "ollama";
+  return (
+    value === "gemini" ||
+    value === "vertex" ||
+    value === "openrouter" ||
+    value === "groq" ||
+    value === "ollama"
+  );
+}
+
+function resolveProviderFromModelId(modelId?: string): AIProviderId | undefined {
+  if (!modelId) return undefined;
+  const trimmed = modelId.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("vertex:")) return "vertex";
+  if (trimmed.startsWith("gemini-")) return "gemini";
+  if (isKnownProviderId(trimmed)) return trimmed;
+  return undefined;
 }
 
 function resolveOrderedIds(preferredId?: string, prioritizeGeminiForPdf = false): AIProviderId[] {
@@ -160,8 +189,9 @@ function resolveOrderedIds(preferredId?: string, prioritizeGeminiForPdf = false)
   }
 
   if (prioritizeGeminiForPdf) {
-    const rest = base.filter((id) => id !== "gemini");
-    return ["gemini", ...rest];
+    const pdfCapable = base.filter((id) => id === "gemini" || id === "vertex");
+    const rest = base.filter((id) => id !== "gemini" && id !== "vertex");
+    return [...pdfCapable, ...rest];
   }
 
   return base;
@@ -177,10 +207,205 @@ export function getAIProvidersStatus(): AIProviderStatusItem[] {
       label: instance.label,
       model: instance.model,
       configured: instance.isConfigured(),
-      supportsPdf: id === "gemini",
+      supportsPdf: id === "gemini" || id === "vertex",
       priority: idx + 1,
     };
   });
+}
+
+export function getAIModelCatalog(): AIModelCatalogItem[] {
+  const vertexReady = isVertexConfigured();
+  const geminiReady = isGeminiAIStudioConfigured();
+  const openrouter = createOpenRouterProvider();
+  const groq = createGroqProvider();
+  const ollama = createOllamaProvider();
+
+  const items: AIModelCatalogItem[] = [
+    // Google Cloud Vertex AI
+    {
+      id: "vertex:gemini-4-carbon",
+      apiModel: "gemini-4-carbon",
+      providerId: "vertex",
+      providerGroup: "vertex",
+      providerLabel: "Google Cloud Vertex",
+      label: "Gemini 4 Carbon",
+      description: "Máxima potencia, análisis profundo y matemáticas/PAU complejas",
+      tier: "max",
+      tierLabel: "Máxima potencia",
+      supportsThinking: true,
+      supportsPdf: true,
+      configured: vertexReady,
+    },
+    {
+      id: "vertex:gemini-4-neon",
+      apiModel: "gemini-4-neon",
+      providerId: "vertex",
+      providerGroup: "vertex",
+      providerLabel: "Google Cloud Vertex",
+      label: "Gemini 4 Neon",
+      description: "Frontera equilibrado y rápido",
+      tier: "balanced",
+      tierLabel: "Equilibrado",
+      supportsThinking: true,
+      supportsPdf: true,
+      configured: vertexReady,
+      recommended: true,
+    },
+    {
+      id: "vertex:gemini-4-hydrogen",
+      apiModel: "gemini-4-hydrogen",
+      providerId: "vertex",
+      providerGroup: "vertex",
+      providerLabel: "Google Cloud Vertex",
+      label: "Gemini 4 Hydrogen",
+      description: "Rápido y económico (créditos GCP)",
+      tier: "fast",
+      tierLabel: "Rápido",
+      supportsThinking: true,
+      supportsPdf: true,
+      configured: vertexReady,
+    },
+
+    // Gemini AI Studio
+    {
+      id: "gemini-4-carbon",
+      apiModel: "gemini-4-carbon",
+      providerId: "gemini",
+      providerGroup: "gemini",
+      providerLabel: "Gemini AI Studio",
+      label: "Gemini 4 Carbon",
+      description: "Máxima potencia, análisis profundo y matemáticas/PAU complejas",
+      tier: "max",
+      tierLabel: "Máxima potencia",
+      supportsThinking: true,
+      supportsPdf: true,
+      configured: geminiReady,
+    },
+    {
+      id: "gemini-4-neon",
+      apiModel: "gemini-4-neon",
+      providerId: "gemini",
+      providerGroup: "gemini",
+      providerLabel: "Gemini AI Studio",
+      label: "Gemini 4 Neon",
+      description: "Frontera equilibrado y rápido — recomendado con clave de pago",
+      tier: "balanced",
+      tierLabel: "Equilibrado",
+      supportsThinking: true,
+      supportsPdf: true,
+      configured: geminiReady,
+      recommended: true,
+    },
+    {
+      id: "gemini-4-hydrogen",
+      apiModel: "gemini-4-hydrogen",
+      providerId: "gemini",
+      providerGroup: "gemini",
+      providerLabel: "Gemini AI Studio",
+      label: "Gemini 4 Hydrogen",
+      description: "Rápido y económico, con capa gratuita",
+      tier: "fast",
+      tierLabel: "Rápido",
+      supportsThinking: true,
+      supportsPdf: true,
+      configured: geminiReady,
+    },
+    {
+      id: "gemini-3.8-flash",
+      apiModel: "gemini-3.8-flash",
+      providerId: "gemini",
+      providerGroup: "gemini",
+      providerLabel: "Gemini AI Studio",
+      label: "Gemini 3.8 Flash",
+      description: "Todoterreno rápido",
+      tier: "fast",
+      tierLabel: "Rápido",
+      supportsThinking: false,
+      supportsPdf: true,
+      configured: geminiReady,
+    },
+    {
+      id: "gemini-3.5-flash-lite",
+      apiModel: "gemini-3.5-flash-lite",
+      providerId: "gemini",
+      providerGroup: "gemini",
+      providerLabel: "Gemini AI Studio",
+      label: "Gemini 3.5 Flash-Lite",
+      description: "Ultra ligero",
+      tier: "fast",
+      tierLabel: "Rápido",
+      supportsThinking: false,
+      supportsPdf: true,
+      configured: geminiReady,
+    },
+
+    // OpenRouter / Groq / Ollama
+    {
+      id: "openrouter",
+      apiModel: openrouter.model,
+      providerId: "openrouter",
+      providerGroup: "other",
+      providerLabel: "OpenRouter / Groq",
+      label: `OpenRouter (${openrouter.model})`,
+      description: "Fallback compatible con OpenAI",
+      tier: "balanced",
+      tierLabel: "Equilibrado",
+      supportsThinking: false,
+      supportsPdf: false,
+      configured: openrouter.isConfigured(),
+    },
+    {
+      id: "groq",
+      apiModel: groq.model,
+      providerId: "groq",
+      providerGroup: "other",
+      providerLabel: "OpenRouter / Groq",
+      label: `Groq (${groq.model})`,
+      description: "Inferencia rápida compatible con OpenAI",
+      tier: "fast",
+      tierLabel: "Rápido",
+      supportsThinking: false,
+      supportsPdf: false,
+      configured: groq.isConfigured(),
+    },
+  ];
+
+  if (ollama.isConfigured()) {
+    items.push({
+      id: "ollama",
+      apiModel: ollama.model,
+      providerId: "ollama",
+      providerGroup: "other",
+      providerLabel: "OpenRouter / Groq",
+      label: `Ollama (${ollama.model})`,
+      description: "Modelo local en tu máquina",
+      tier: "fast",
+      tierLabel: "Rápido",
+      supportsThinking: false,
+      supportsPdf: false,
+      configured: true,
+    });
+  }
+
+  return items;
+}
+
+export function getDefaultModelId(): string | undefined {
+  const catalog = getAIModelCatalog();
+  const preferredEnv = (process.env.AI_PROVIDER || "gemini").trim().toLowerCase();
+
+  if (preferredEnv === "vertex") {
+    const vertexRec = catalog.find((m) => m.providerId === "vertex" && m.configured && m.recommended);
+    if (vertexRec) return vertexRec.id;
+  }
+
+  const geminiRec = catalog.find((m) => m.providerId === "gemini" && m.configured && m.recommended);
+  if (geminiRec) return geminiRec.id;
+
+  const anyRec = catalog.find((m) => m.configured && m.recommended);
+  if (anyRec) return anyRec.id;
+
+  return catalog.find((m) => m.configured)?.id;
 }
 
 class MultiAIProvider implements AIProvider {
@@ -190,8 +415,12 @@ class MultiAIProvider implements AIProvider {
     this.preferredId = preferredId;
   }
 
-  private getConfiguredChain(prioritizeGeminiForPdf = false): AIProvider[] {
-    const ids = resolveOrderedIds(this.preferredId, prioritizeGeminiForPdf);
+  private getConfiguredChain(
+    prioritizeGeminiForPdf = false,
+    requestedProviderId?: AIProviderId,
+  ): AIProvider[] {
+    const firstId = requestedProviderId ?? this.preferredId;
+    const ids = resolveOrderedIds(firstId, prioritizeGeminiForPdf && !requestedProviderId);
     return ids.map((id) => registry[id]()).filter((p) => p.isConfigured());
   }
 
@@ -225,64 +454,108 @@ class MultiAIProvider implements AIProvider {
 
   async *streamEvents(req: AIChatRequest): AsyncIterable<AIStreamEvent> {
     const hasPdf = Boolean(req.attachments?.some((a) => a.kind === "pdf"));
-    const chain = this.getConfiguredChain(hasPdf);
+    const requestedProviderId = resolveProviderFromModelId(req.modelId);
+    const chain = this.getConfiguredChain(hasPdf, requestedProviderId);
 
     if (chain.length === 0) {
       throw new AIConfigError(
-        "No hay ningún proveedor de IA configurado (GEMINI_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY u OLLAMA_BASE_URL).",
+        "No hay ningún proveedor de IA configurado (GEMINI_API_KEY, GOOGLE_CLOUD_PROJECT, OPENROUTER_API_KEY, GROQ_API_KEY u OLLAMA_BASE_URL).",
       );
     }
 
+    let requestedNotConfiguredNotice: string | undefined;
+    if (requestedProviderId && !registry[requestedProviderId]().isConfigured()) {
+      const requestedLabel = registry[requestedProviderId]().label;
+      requestedNotConfiguredNotice = requestedLabel;
+      yield {
+        type: "status",
+        label: `${requestedLabel} no configurado; usando ${chain[0].label}…`,
+      };
+    }
+
     let lastError: unknown = null;
-    let failedProviderLabel: string | undefined;
+    let failedLabel: string | undefined = requestedNotConfiguredNotice;
 
     for (let i = 0; i < chain.length; i++) {
       const provider = chain[i];
       if (req.signal?.aborted) return;
 
+      const isFallbackProvider = i > 0 || Boolean(requestedNotConfiguredNotice);
+      const providerReq: AIChatRequest = isFallbackProvider
+        ? { ...req, modelId: undefined }
+        : req;
+
       let emittedText = false;
-      const usedModel =
-        req.reasoning === "deep" && provider.deepModel ? provider.deepModel : provider.model;
+      let providerEmittedMeta = false;
+      let latestMeta: Extract<AIStreamEvent, { type: "meta" }> | null = null;
+      const defaultUsedModel =
+        providerReq.reasoning === "deep" && provider.deepModel
+          ? provider.deepModel
+          : provider.model;
 
       try {
-        for await (const ev of provider.streamEvents(req)) {
+        for await (const ev of provider.streamEvents(providerReq)) {
           if (req.signal?.aborted) return;
+
+          if (ev.type === "meta") {
+            providerEmittedMeta = true;
+            const mergedFallback = ev.fallbackFrom || failedLabel;
+            latestMeta = {
+              ...ev,
+              fallbackFrom: mergedFallback,
+            };
+            const providerId = isKnownProviderId(ev.providerId) ? ev.providerId : "gemini";
+            recordLastUsedAI({
+              providerId,
+              providerLabel: ev.providerLabel,
+              model: ev.model,
+              modelId: ev.modelId,
+              thinkingLevel: ev.thinkingLevel,
+              fallbackFrom: mergedFallback,
+            });
+            yield latestMeta;
+            continue;
+          }
+
           if (ev.type === "text" && ev.delta) {
             if (!emittedText) {
               emittedText = true;
-              const providerId = isKnownProviderId(provider.id) ? provider.id : "gemini";
-              recordLastUsedAI({
-                providerId,
-                providerLabel: provider.label,
-                model: usedModel,
-                fallbackFrom: failedProviderLabel,
-              });
-              yield {
-                type: "meta",
-                providerId,
-                providerLabel: provider.label,
-                model: usedModel,
-                fallbackFrom: failedProviderLabel,
-              };
+              if (!providerEmittedMeta) {
+                const providerId = isKnownProviderId(provider.id) ? provider.id : "gemini";
+                recordLastUsedAI({
+                  providerId,
+                  providerLabel: provider.label,
+                  model: defaultUsedModel,
+                  fallbackFrom: failedLabel,
+                });
+                yield {
+                  type: "meta",
+                  providerId,
+                  providerLabel: provider.label,
+                  model: defaultUsedModel,
+                  fallbackFrom: failedLabel,
+                };
+                providerEmittedMeta = true;
+              }
             }
           }
           yield ev;
         }
 
-        if (!emittedText) {
+        if (!providerEmittedMeta) {
           const providerId = isKnownProviderId(provider.id) ? provider.id : "gemini";
           recordLastUsedAI({
             providerId,
             providerLabel: provider.label,
-            model: usedModel,
-            fallbackFrom: failedProviderLabel,
+            model: defaultUsedModel,
+            fallbackFrom: failedLabel,
           });
           yield {
             type: "meta",
             providerId,
             providerLabel: provider.label,
-            model: usedModel,
-            fallbackFrom: failedProviderLabel,
+            model: defaultUsedModel,
+            fallbackFrom: failedLabel,
           };
         }
         return;
@@ -298,13 +571,26 @@ class MultiAIProvider implements AIProvider {
         }
 
         const next = chain[i + 1];
-        if (next) {
-          failedProviderLabel = provider.label;
+        if (next && isRetryableProviderError(err)) {
+          failedLabel = req.modelId && i === 0 ? `${provider.label} (${req.modelId})` : provider.label;
           yield {
             type: "status",
             label: `${provider.label} no disponible; cambiando automáticamente a ${next.label}…`,
           };
           continue;
+        }
+
+        if (next && i === 0) {
+          // También permitimos fallback si el proveedor primario falla por error de configuración/cuota antes de emitir texto
+          const status = typeof err === "object" && err !== null ? (err as { status?: number }).status : undefined;
+          if (status !== 400 && status !== 422) {
+            failedLabel = req.modelId ? `${provider.label} (${req.modelId})` : provider.label;
+            yield {
+              type: "status",
+              label: `${provider.label} falló; cambiando automáticamente a ${next.label}…`,
+            };
+            continue;
+          }
         }
       }
     }

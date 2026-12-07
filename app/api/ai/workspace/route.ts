@@ -14,6 +14,7 @@ import {
   type AIMessage,
 } from "@/lib/ai";
 import { tryHandleWorkspaceDataTool, WORKSPACE_DATA_TOOLS } from "@/lib/ai-action-tools";
+import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import type {
   CalendarEventInput,
   CalendarEventItem,
@@ -126,6 +127,9 @@ export async function POST(req: Request) {
   const weekday = new Intl.DateTimeFormat("es-ES", { weekday: "long" }).format(now);
   const events = Array.isArray(body.events) ? body.events : [];
   const emails = Array.isArray(body.emails) ? body.emails : [];
+  const memories = await loadUserMemoriesForRequest(req, body.memories);
+  const memoryReadonlyBlock = buildMemorySystemBlock(memories, false);
+  const memoryInteractiveBlock = buildMemorySystemBlock(memories, true);
 
   // 1. Parseo de evento desde texto natural -> JSON
   if (mode === "parse_event") {
@@ -135,9 +139,12 @@ export async function POST(req: Request) {
     }
 
     try {
+      const parseSystem = memoryReadonlyBlock
+        ? `${PARSE_EVENT_SYSTEM_PROMPT}\n\n${memoryReadonlyBlock}`
+        : PARSE_EVENT_SYSTEM_PROMPT;
       const raw = await completeChat(
         {
-          system: PARSE_EVENT_SYSTEM_PROMPT,
+          system: parseSystem,
           messages: [
             {
               role: "user",
@@ -145,6 +152,8 @@ export async function POST(req: Request) {
             },
           ],
           reasoning: "fast",
+          modelId: body.modelId,
+          thinkingLevel: body.thinkingLevel,
           responseSchema: PARSE_EVENT_SCHEMA,
           signal: req.signal,
         },
@@ -193,16 +202,22 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "No hay correos para resumir." }, { status: 400 });
     }
 
+    const summarySystem = memoryReadonlyBlock
+      ? `${INBOX_EXECUTIVE_SUMMARY_PROMPT}\n\nFecha actual: ${todayIso} (${weekday}).\n\n${memoryReadonlyBlock}`
+      : `${INBOX_EXECUTIVE_SUMMARY_PROMPT}\n\nFecha actual: ${todayIso} (${weekday}).`;
+
     const stream = toNDJSONStream(
       provider.streamEvents({
-        system: `${INBOX_EXECUTIVE_SUMMARY_PROMPT}\n\nFecha actual: ${todayIso} (${weekday}).`,
+        system: summarySystem,
         messages: [
           {
             role: "user",
             content: `Analiza estos ${Math.min(emails.length, 20)} correos recientes:\n\n${formatEmailsContext(emails, true)}`,
           },
         ],
-        reasoning: body.reasoning ?? "fast",
+        reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
+        modelId: body.modelId,
+        thinkingLevel: body.thinkingLevel,
         signal: req.signal,
       }),
     );
@@ -226,16 +241,22 @@ export async function POST(req: Request) {
       ? `\n\nIndicación del usuario sobre qué responder: ${body.replyInstruction.trim()}`
       : "";
 
+    const draftSystem = memoryReadonlyBlock
+      ? `${DRAFT_REPLY_PROMPT}\n\nFecha actual: ${todayIso}.\n\n${memoryReadonlyBlock}`
+      : `${DRAFT_REPLY_PROMPT}\n\nFecha actual: ${todayIso}.`;
+
     const stream = toNDJSONStream(
       provider.streamEvents({
-        system: `${DRAFT_REPLY_PROMPT}\n\nFecha actual: ${todayIso}.`,
+        system: draftSystem,
         messages: [
           {
             role: "user",
             content: `Correo recibido:\nDe: ${email.fromName} <${email.fromEmail}>\nAsunto: ${email.subject}\nFecha: ${email.date}\n\nContenido:\n${(email.bodyText || email.snippet).slice(0, 4000)}${instruction}`,
           },
         ],
-        reasoning: body.reasoning ?? "fast",
+        reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
+        modelId: body.modelId,
+        thinkingLevel: body.thinkingLevel,
         signal: req.signal,
       }),
     );
@@ -284,12 +305,19 @@ export async function POST(req: Request) {
   }
 
   const enableTools = !body.action;
+  if (enableTools && memoryInteractiveBlock) {
+    contextBlocks.push(memoryInteractiveBlock);
+  } else if (!enableTools && memoryReadonlyBlock) {
+    contextBlocks.push(memoryReadonlyBlock);
+  }
 
   const stream = toNDJSONStream(
     provider.streamEvents({
       system: contextBlocks.join("\n\n"),
       messages,
-      reasoning: body.reasoning ?? "fast",
+      reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
+      modelId: body.modelId,
+      thinkingLevel: body.thinkingLevel,
       tools: enableTools ? WORKSPACE_DATA_TOOLS : undefined,
       onToolCall: enableTools
         ? async (call) => {
