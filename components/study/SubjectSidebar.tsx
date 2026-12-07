@@ -19,6 +19,12 @@ import {
   StickyNote,
   Trash2,
 } from "lucide-react";
+import {
+  dispatchOpenFileSearch,
+  getFolderAncestorIds,
+  normalizeSearchText,
+  tokenizeSearchQuery,
+} from "@/lib/file-search";
 import { FLASHCARD_PRIORITY_META } from "@/lib/flashcard-priority";
 import {
   extractEntriesFromDataTransfer,
@@ -40,6 +46,7 @@ interface SubjectSidebarProps {
   activePdfId: string | null;
   uploadingPdf: boolean;
   importingFolder: string | null;
+  revealFolderRequest?: { folderId: string; nonce: number } | null;
   onSelectSubject: (id: string) => void;
   onCreateSubject: () => void;
   onEditSubject: (subject: Subject) => void;
@@ -79,6 +86,7 @@ export function SubjectSidebar({
   activePdfId,
   uploadingPdf,
   importingFolder,
+  revealFolderRequest,
   onSelectSubject,
   onCreateSubject,
   onEditSubject,
@@ -121,6 +129,7 @@ export function SubjectSidebar({
   const folderInputRef = useRef<HTMLInputElement>(null);
   const importTargetRef = useRef<string | null>(null);
   const moveMenuRef = useRef<HTMLDivElement>(null);
+  const [prevRevealNonce, setPrevRevealNonce] = useState<number | null>(null);
 
   useEffect(() => {
     if (!moveMenu) return;
@@ -133,15 +142,49 @@ export function SubjectSidebar({
     return () => window.removeEventListener("mousedown", onDown);
   }, [moveMenu]);
 
-  const q = query.trim().toLowerCase();
-  const filteredNotes = q
-    ? notes.filter(
-        (n) => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q),
-      )
-    : notes;
-  const filteredPdfs = q ? pdfs.filter((p) => p.name.toLowerCase().includes(q)) : pdfs;
+  if (revealFolderRequest?.folderId && revealFolderRequest.nonce !== prevRevealNonce) {
+    const ancestors = getFolderAncestorIds(revealFolderRequest.folderId, folders);
+    if (ancestors.length > 0) {
+      setPrevRevealNonce(revealFolderRequest.nonce);
+      setExpandedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ancestors) next.add(id);
+        return next;
+      });
+      setQuery("");
+    }
+  }
 
   const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
+  const qTokens = useMemo(() => tokenizeSearchQuery(query), [query]);
+  const hasQuery = qTokens.length > 0;
+
+  const filteredFolders = useMemo(() => {
+    if (!hasQuery) return folders;
+    return folders.filter((f) => {
+      const hay = normalizeSearchText(f.name);
+      return qTokens.every((t) => hay.includes(t));
+    });
+  }, [folders, hasQuery, qTokens]);
+
+  const filteredNotes = useMemo(() => {
+    if (!hasQuery) return notes;
+    return notes.filter((n) => {
+      const folderName = n.folderId ? (folderMap.get(n.folderId)?.name ?? "") : "";
+      const hay = normalizeSearchText(`${n.title} ${folderName} ${n.content}`);
+      return qTokens.every((t) => hay.includes(t));
+    });
+  }, [notes, hasQuery, qTokens, folderMap]);
+
+  const filteredPdfs = useMemo(() => {
+    if (!hasQuery) return pdfs;
+    return pdfs.filter((p) => {
+      const folderName = p.folderId ? (folderMap.get(p.folderId)?.name ?? "") : "";
+      const hay = normalizeSearchText(`${p.name} ${folderName}`);
+      return qTokens.every((t) => hay.includes(t));
+    });
+  }, [pdfs, hasQuery, qTokens, folderMap]);
 
   const rootFolders = useMemo(
     () => folders.filter((f) => !f.parentId || !folderMap.has(f.parentId)),
@@ -803,18 +846,30 @@ export function SubjectSidebar({
         )}
       </div>
 
-      {/* Buscador dentro de la asignatura */}
+      {/* Buscador dentro de la asignatura + acceso al buscador global */}
       {activeSubjectId && (
         <div className="px-3 py-2.5 border-b border-white/[0.06]">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-label-3 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Buscar apuntes o PDFs…"
-              className="w-full rounded-lg bg-surface border border-white/[0.07] pl-8 pr-2.5 py-1.5 text-[12.5px] text-label placeholder:text-label-3 focus:outline-none focus:border-accent/60"
-            />
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-label-3 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filtrar en asignatura…"
+                className="w-full rounded-lg bg-surface border border-white/[0.07] pl-8 pr-2.5 py-1.5 text-[12.5px] text-label placeholder:text-label-3 focus:outline-none focus:border-accent/60"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => dispatchOpenFileSearch()}
+              title="Buscar en todas las asignaturas (⌘K)"
+              aria-label="Buscar en todas las asignaturas"
+              className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-surface hover:bg-white/[0.06] border border-white/[0.07] px-2 py-1.5 text-[11px] font-medium text-label-2 hover:text-label transition-colors"
+            >
+              <span>Todo</span>
+              <kbd className="hidden xl:inline font-mono text-[10px] text-label-3">⌘K</kbd>
+            </button>
           </div>
         </div>
       )}
@@ -881,8 +936,51 @@ export function SubjectSidebar({
           </p>
         ) : (
           <>
+            {/* Carpetas coincidentes durante búsqueda local */}
+            {hasQuery && filteredFolders.length > 0 && (
+              <section>
+                <div className="flex items-center justify-between mb-1.5 px-1">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-label-3">
+                    <Folder className="w-3 h-3" />
+                    Carpetas ({filteredFolders.length})
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {filteredFolders.map((folder) => {
+                    const parentName = folder.parentId ? folderMap.get(folder.parentId)?.name : null;
+                    return (
+                      <button
+                        key={folder.id}
+                        type="button"
+                        onClick={() => {
+                          const ancestors = getFolderAncestorIds(folder.id, folders);
+                          setExpandedIds((prev) => {
+                            const next = new Set(prev);
+                            for (const id of ancestors) next.add(id);
+                            return next;
+                          });
+                          setQuery("");
+                        }}
+                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left border border-transparent hover:bg-white/[0.04] transition-colors"
+                      >
+                        <Folder className="w-3.5 h-3.5 text-accent shrink-0" />
+                        <span className="text-[12.5px] font-medium text-label truncate">
+                          {folder.name}
+                        </span>
+                        {parentName && (
+                          <span className="text-[10.5px] text-label-3 truncate ml-auto">
+                            {parentName}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* Carpetas (ocultas durante búsqueda textual para mostrar resultados planos) */}
-            {!q && (
+            {!hasQuery && (
               <section
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -969,7 +1067,7 @@ export function SubjectSidebar({
               <div className="flex items-center justify-between mb-1.5 px-1">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-label-3">
                   <StickyNote className="w-3 h-3" />
-                  Apuntes ({q ? filteredNotes.length : rootNotes.length})
+                  Apuntes ({hasQuery ? filteredNotes.length : rootNotes.length})
                 </span>
                 <div className="flex items-center gap-1">
                   <button
@@ -994,8 +1092,8 @@ export function SubjectSidebar({
                 </div>
               </div>
 
-              {(q ? filteredNotes : rootNotes).length === 0 ? (
-                q ? (
+              {(hasQuery ? filteredNotes : rootNotes).length === 0 ? (
+                hasQuery ? (
                   <p className="text-[12px] text-label-3 px-2 py-2">Sin resultados.</p>
                 ) : (
                   <button
@@ -1011,8 +1109,8 @@ export function SubjectSidebar({
                 )
               ) : (
                 <div className="space-y-1">
-                  {(q ? filteredNotes : rootNotes).map((note) =>
-                    renderNoteRow(note, Boolean(q)),
+                  {(hasQuery ? filteredNotes : rootNotes).map((note) =>
+                    renderNoteRow(note, hasQuery),
                   )}
                 </div>
               )}
@@ -1034,7 +1132,7 @@ export function SubjectSidebar({
               <div className="flex items-center justify-between mb-1.5 px-1">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-label-3">
                   <FolderOpen className="w-3 h-3" />
-                  PDFs ({q ? filteredPdfs.length : rootPdfs.length})
+                  PDFs ({hasQuery ? filteredPdfs.length : rootPdfs.length})
                 </span>
                 <button
                   type="button"
@@ -1058,18 +1156,18 @@ export function SubjectSidebar({
                 />
               </div>
 
-              {(q ? filteredPdfs : rootPdfs).length === 0 ? (
+              {(hasQuery ? filteredPdfs : rootPdfs).length === 0 ? (
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="w-full rounded-xl border border-dashed border-white/[0.1] hover:border-white/[0.2] py-3 px-2 text-center text-[12px] text-label-3 hover:text-label-2 transition-colors"
                 >
-                  {q ? "Ningún PDF coincide." : "Arrastra PDFs o carpetas aquí"}
+                  {hasQuery ? "Ningún PDF coincide." : "Arrastra PDFs o carpetas aquí"}
                 </button>
               ) : (
                 <div className="space-y-1">
-                  {(q ? filteredPdfs : rootPdfs).map((pdf) =>
-                    renderPdfRow(pdf, Boolean(q)),
+                  {(hasQuery ? filteredPdfs : rootPdfs).map((pdf) =>
+                    renderPdfRow(pdf, hasQuery),
                   )}
                 </div>
               )}

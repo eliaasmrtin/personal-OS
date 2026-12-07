@@ -50,6 +50,7 @@ export interface Repository {
 
   // Carpetas dentro de asignaturas
   listFolders(subjectId: string): Promise<StudyFolder[]>;
+  listAllFolders(): Promise<StudyFolder[]>;
   createFolder(subjectId: string, input: StudyFolderInput): Promise<StudyFolder>;
   updateFolder(id: string, patch: Partial<StudyFolderInput>): Promise<StudyFolder>;
   deleteFolder(id: string): Promise<void>;
@@ -64,6 +65,7 @@ export interface Repository {
 
   // PDFs
   listPdfs(subjectId: string): Promise<PdfDocument[]>;
+  listAllPdfs(): Promise<PdfDocument[]>;
   uploadPdf(subjectId: string, file: File, folderId?: string | null): Promise<PdfDocument>;
   updatePdf(id: string, patch: { name?: string; folderId?: string | null }): Promise<PdfDocument>;
   getPdfBlob(pdf: PdfDocument): Promise<Blob>;

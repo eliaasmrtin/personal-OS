@@ -2,20 +2,23 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   CalendarDays,
   GraduationCap,
   Layers,
   PanelLeftClose,
   PanelLeftOpen,
+  Search,
   Sunrise,
   Wallet,
 } from "lucide-react";
+import { OPEN_FILE_SEARCH_EVENT } from "@/lib/file-search";
 import { cn } from "@/lib/utils";
 import { ResizeHandle, useResizableWidth } from "@/components/ui/ResizablePanel";
 import { FocusProvider, useFocusMode } from "./FocusContext";
 import { AIStatusControl } from "./AIStatusControl";
+import { FileSearchModal } from "./FileSearchModal";
 import { FlashcardReminderWatcher } from "./FlashcardReminderWatcher";
 import { StorageBadge } from "./StorageBadge";
 
@@ -50,6 +53,7 @@ function getCollapsedSnapshot(): boolean {
 function ShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { focusMode } = useFocusMode();
+  const [searchOpen, setSearchOpen] = useState(false);
   const collapsed = useSyncExternalStore(subscribeCollapsed, getCollapsedSnapshot, () => false);
   const { width, isDragging, getHandleProps } = useResizableWidth({
     storageKey: "pos:width:app-nav",
@@ -58,7 +62,28 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     maxWidth: 340,
   });
 
-  if (pathname === "/login" || pathname.startsWith("/login/")) {
+  const isLoginRoute = pathname === "/login" || pathname.startsWith("/login/");
+
+  useEffect(() => {
+    if (isLoginRoute) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    const onOpenEvent = () => setSearchOpen(true);
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener(OPEN_FILE_SEARCH_EVENT, onOpenEvent);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener(OPEN_FILE_SEARCH_EVENT, onOpenEvent);
+    };
+  }, [isLoginRoute]);
+
+  if (isLoginRoute) {
     return (
       <div className="fixed inset-0 flex w-full overflow-hidden bg-base text-label pt-safe pb-safe px-safe">
         {children}
@@ -117,6 +142,30 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 <PanelLeftOpen className="w-4 h-4" />
               ) : (
                 <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          {/* Buscador rápido de archivos */}
+          <div className="px-2 pt-2 pb-1">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              title="Buscar archivos (⌘K)"
+              aria-label="Buscar archivos"
+              className={cn(
+                "w-full flex items-center gap-2 rounded-lg border border-white/[0.07] bg-surface/80 hover:bg-white/[0.06] hover:border-white/[0.12] text-label-2 hover:text-label transition-colors",
+                collapsed ? "justify-center p-2" : "justify-between px-2.5 py-1.5",
+              )}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Search className="w-3.5 h-3.5 text-label-3 shrink-0" />
+                {!collapsed && <span className="text-[12.5px] truncate">Buscar archivos</span>}
+              </span>
+              {!collapsed && (
+                <kbd className="text-[10px] font-mono text-label-3 bg-white/[0.05] border border-white/[0.08] rounded px-1.5 py-0.5 shrink-0">
+                  ⌘K
+                </kbd>
               )}
             </button>
           </div>
@@ -205,6 +254,8 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           </div>
         </nav>
       )}
+
+      <FileSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   );
 }

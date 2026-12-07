@@ -414,6 +414,13 @@ export class SupabaseRepository implements Repository {
     return rows.map(toFolder);
   }
 
+  async listAllFolders(): Promise<StudyFolder[]> {
+    const rows = check<StudyFolderRow[]>(
+      await this.sb.from("study_folders").select("*").order("position").order("name"),
+    );
+    return rows.map(toFolder);
+  }
+
   async createFolder(subjectId: string, input: StudyFolderInput): Promise<StudyFolder> {
     const existing = await this.listFolders(subjectId);
     const row = check<StudyFolderRow>(
@@ -518,6 +525,16 @@ export class SupabaseRepository implements Repository {
         .from("pdf_documents")
         .select("*")
         .eq("subject_id", subjectId)
+        .order("created_at", { ascending: false }),
+    );
+    return rows.map(toPdf);
+  }
+
+  async listAllPdfs(): Promise<PdfDocument[]> {
+    const rows = check<PdfRow[]>(
+      await this.sb
+        .from("pdf_documents")
+        .select("*")
         .order("created_at", { ascending: false }),
     );
     return rows.map(toPdf);

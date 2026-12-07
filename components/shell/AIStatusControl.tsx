@@ -7,11 +7,13 @@ import {
   CalendarDays,
   LogOut,
   RefreshCw,
+  Search,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { AI_LAST_USED_EVENT, AI_LAST_USED_STORAGE_KEY } from "@/lib/ai-client";
+import { dispatchOpenFileSearch } from "@/lib/file-search";
 import type {
   AILastUsedInfo,
   AIStatusResponse,
@@ -195,6 +197,23 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
         subtitle="Proveedores configurados en .env.local (sin exponer claves) y última respuesta."
       >
         <div className="space-y-4">
+          {variant === "mobile" && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                dispatchOpenFileSearch();
+              }}
+              className="w-full flex items-center justify-between rounded-xl bg-surface hover:bg-white/[0.06] border border-white/[0.08] px-3.5 py-2.5 text-[13px] font-medium text-label transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Search className="w-4 h-4 text-accent" />
+                <span>Buscar archivos en Estudio</span>
+              </span>
+              <ArrowRight className="w-3.5 h-3.5 text-label-3" />
+            </button>
+          )}
+
           {/* Último proveedor que respondió */}
           <div className="rounded-xl bg-surface border border-white/[0.07] p-3.5 space-y-1.5">
             <div className="flex items-center justify-between gap-2">

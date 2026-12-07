@@ -18,6 +18,10 @@ import { useFocusMode } from "@/components/shell/FocusContext";
 import { Modal } from "@/components/ui/Modal";
 import { ResizableAside } from "@/components/ui/ResizablePanel";
 import {
+  OPEN_STUDY_FILE_EVENT,
+  type OpenStudyFileDetail,
+} from "@/lib/file-search";
+import {
   classifyImportedEntry,
   extractEntriesFromFileList,
   type ImportedFileEntry,
@@ -127,6 +131,10 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
     title: string;
   } | null>(null);
   const [aiPdfId, setAiPdfId] = useState<string | null>(null);
+  const [revealFolderRequest, setRevealFolderRequest] = useState<{
+    folderId: string;
+    nonce: number;
+  } | null>(null);
   const [selection, setSelection] = useState("");
   const editorRef = useRef<NoteEditorHandle>(null);
   const emptyMdInputRef = useRef<HTMLInputElement>(null);
@@ -146,7 +154,12 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
   }, [setFocusMode]);
 
   const loadSubjectData = useCallback(
-    async (r: Repository, subjectId: string, preferredNoteId?: string | null) => {
+    async (
+      r: Repository,
+      subjectId: string,
+      preferredNoteId?: string | null,
+      preferredPdfId?: string | null,
+    ) => {
       const [folderList, noteList, pdfList] = await Promise.all([
         r.listFolders(subjectId).catch(() => [] as StudyFolder[]),
         r.listNotes(subjectId),
@@ -161,8 +174,14 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         }
         return prev && noteList.some((n) => n.id === prev) ? prev : (noteList[0]?.id ?? null);
       });
-      setActivePdfId(null);
-      setAiPdfId((prev) => (prev && pdfList.some((p) => p.id === prev) ? prev : null));
+      if (preferredPdfId && pdfList.some((p) => p.id === preferredPdfId)) {
+        setActivePdfId(preferredPdfId);
+        setAiPdfId(preferredPdfId);
+      } else {
+        setActivePdfId(null);
+        setAiPdfId((prev) => (prev && pdfList.some((p) => p.id === prev) ? prev : null));
+      }
+      return { folderList, noteList, pdfList };
     },
     [],
   );
@@ -201,13 +220,32 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         if (list.length > 0) {
           const requestedSubject = params?.get("subject");
           const requestedNote = params?.get("note");
+          const requestedPdf = params?.get("pdf");
+          const requestedFolder = params?.get("folder");
           const targetSubject =
             requestedSubject && list.some((s) => s.id === requestedSubject)
               ? requestedSubject
               : list[0].id;
 
           setActiveSubjectId(targetSubject);
-          await loadSubjectData(activeRepo, targetSubject, requestedNote);
+          const loaded = await loadSubjectData(
+            activeRepo,
+            targetSubject,
+            requestedNote,
+            requestedPdf,
+          );
+          const folderToReveal =
+            requestedFolder ??
+            (requestedNote
+              ? loaded.noteList.find((n) => n.id === requestedNote)?.folderId
+              : null) ??
+            (requestedPdf
+              ? loaded.pdfList.find((p) => p.id === requestedPdf)?.folderId
+              : null) ??
+            null;
+          if (folderToReveal && loaded.folderList.some((f) => f.id === folderToReveal)) {
+            setRevealFolderRequest({ folderId: folderToReveal, nonce: Date.now() });
+          }
         } else {
           setActiveSubjectId(null);
           setNotes([]);
@@ -264,6 +302,65 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
       sub?.data.subscription.unsubscribe();
     };
   }, [bootstrap]);
+
+  // Navegación directa desde el buscador global de archivos (⌘K)
+  useEffect(() => {
+    if (!repo) return;
+
+    const onOpenStudyFile = async (e: Event) => {
+      const detail = (e as CustomEvent<OpenStudyFileDetail>).detail;
+      if (!detail?.subjectId) return;
+
+      setDirectReviewQueue(null);
+      setFocusMode(false);
+      setSubTab("notes");
+      setSelection("");
+
+      let currentFolders = folders;
+      let currentNotes = notes;
+      let currentPdfs = pdfs;
+
+      if (detail.subjectId !== activeSubjectId) {
+        setActiveSubjectId(detail.subjectId);
+        const loaded = await loadSubjectData(
+          repo,
+          detail.subjectId,
+          detail.noteId ?? null,
+          detail.pdfId ?? null,
+        );
+        currentFolders = loaded.folderList;
+        currentNotes = loaded.noteList;
+        currentPdfs = loaded.pdfList;
+      } else if (detail.noteId && currentNotes.some((n) => n.id === detail.noteId)) {
+        setActiveNoteId(detail.noteId);
+        setActivePdfId(null);
+      } else if (detail.pdfId && currentPdfs.some((p) => p.id === detail.pdfId)) {
+        setActivePdfId(detail.pdfId);
+        setAiPdfId(detail.pdfId);
+      }
+
+      const targetFolderId =
+        detail.folderId ??
+        (detail.noteId ? currentNotes.find((n) => n.id === detail.noteId)?.folderId : null) ??
+        (detail.pdfId ? currentPdfs.find((p) => p.id === detail.pdfId)?.folderId : null) ??
+        null;
+
+      if (targetFolderId && currentFolders.some((f) => f.id === targetFolderId)) {
+        setRevealFolderRequest({ folderId: targetFolderId, nonce: Date.now() });
+        setLeftOpen(true);
+      }
+
+      if (detail.folderId && !detail.noteId && !detail.pdfId) {
+        setLeftOpen(true);
+        setMobileDrawer("left");
+      } else {
+        setMobileDrawer("none");
+      }
+    };
+
+    window.addEventListener(OPEN_STUDY_FILE_EVENT, onOpenStudyFile);
+    return () => window.removeEventListener(OPEN_STUDY_FILE_EVENT, onOpenStudyFile);
+  }, [repo, activeSubjectId, folders, notes, pdfs, loadSubjectData, setFocusMode]);
 
   async function useLocalFallback() {
     const local = new LocalRepository();
@@ -969,6 +1066,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
       activePdfId={activePdfId}
       uploadingPdf={uploadingPdf}
       importingFolder={importingFolder}
+      revealFolderRequest={revealFolderRequest}
       onSelectSubject={(id) => void handleSelectSubject(id)}
       onCreateSubject={() => setSubjectModal({ open: true, editing: null })}
       onEditSubject={(s) => setSubjectModal({ open: true, editing: s })}

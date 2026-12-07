@@ -224,6 +224,11 @@ export class LocalRepository implements Repository {
     return folders.sort((a, b) => a.position - b.position || a.name.localeCompare(b.name, "es"));
   }
 
+  async listAllFolders(): Promise<StudyFolder[]> {
+    const folders = await this.getAll<StudyFolder>("study_folders");
+    return folders.sort((a, b) => a.position - b.position || a.name.localeCompare(b.name, "es"));
+  }
+
   async createFolder(subjectId: string, input: StudyFolderInput): Promise<StudyFolder> {
     const existing = await this.listFolders(subjectId);
     const now = nowIso();
@@ -349,6 +354,11 @@ export class LocalRepository implements Repository {
 
   async listPdfs(subjectId: string): Promise<PdfDocument[]> {
     const pdfs = await this.getAllByIndex<PdfDocument>("pdfs", "subjectId", subjectId);
+    return pdfs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async listAllPdfs(): Promise<PdfDocument[]> {
+    const pdfs = await this.getAll<PdfDocument>("pdfs");
     return pdfs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
