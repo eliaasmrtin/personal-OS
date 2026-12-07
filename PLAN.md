@@ -80,6 +80,7 @@ Leyenda: `[x]` hecho · `[ ]` pendiente
 - [x] Planificador Automático de Exámenes (`lib/exam-scheduler.ts`): diagnóstico en tiempo real (totales, nuevas, vencen tras el examen, baja estabilidad, `% de Preparación` proyectado con FSRS), meta diaria exacta, cola priorizada *"Estudiar cola del examen de hoy"* y **Centro PAU** unificado con desglose por materia y **Simulacro PAU Mixto**
 - [x] Conexión con Morning Briefing (`BriefingWorkspace`): tarjeta de Estudio actualizada con tarjetas pendientes hoy, cuenta atrás del próximo examen y acceso en 1 clic a la sesión de repaso del día (`?tab=flashcards&autostart=1`)
 - [x] Persistencia en Supabase (`exams`, columna `image_occlusion` y bucket `flashcard-images` con RLS en `supabase/schema.sql`) + IndexedDB v5 (`lib/storage.ts`, `lib/storage-local.ts`, `lib/storage-supabase.ts`) + `npm run build` sin errores
+- [x] Carpetas e importación dentro de asignaturas (`study_folders` + `folder_id` en Supabase e IndexedDB v6, árbol colapsable en `SubjectSidebar`, drag & drop entre carpetas, importación recursiva desde el ordenador de `.md`/`.txt`/`.pdf` en `lib/folder-import.ts`)
 
 ## Transversal (continuo)
 - [ ] Sincronización offline-first (cola local → Supabase)

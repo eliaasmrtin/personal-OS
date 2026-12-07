@@ -37,6 +37,8 @@ import type {
   PdfDocument,
   PortfolioPosition,
   PortfolioPositionInput,
+  StudyFolder,
+  StudyFolderInput,
   StudyStats,
   Subject,
   SubjectInput,
@@ -61,9 +63,19 @@ interface SubjectRow {
   created_at: string;
   updated_at: string;
 }
+interface StudyFolderRow {
+  id: string;
+  subject_id: string;
+  parent_id: string | null;
+  name: string;
+  position: number;
+  created_at: string;
+  updated_at: string;
+}
 interface NoteRow {
   id: string;
   subject_id: string;
+  folder_id: string | null;
   title: string;
   content: string;
   created_at: string;
@@ -72,6 +84,7 @@ interface NoteRow {
 interface PdfRow {
   id: string;
   subject_id: string;
+  folder_id: string | null;
   name: string;
   size: number;
   storage_path: string;
@@ -191,9 +204,19 @@ const toSubject = (r: SubjectRow): Subject => ({
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
+const toFolder = (r: StudyFolderRow): StudyFolder => ({
+  id: r.id,
+  subjectId: r.subject_id,
+  parentId: r.parent_id ?? null,
+  name: r.name,
+  position: Number(r.position) || 0,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
 const toNote = (r: NoteRow): Note => ({
   id: r.id,
   subjectId: r.subject_id,
+  folderId: r.folder_id ?? null,
   title: r.title,
   content: r.content,
   createdAt: r.created_at,
@@ -202,6 +225,7 @@ const toNote = (r: NoteRow): Note => ({
 const toPdf = (r: PdfRow): PdfDocument => ({
   id: r.id,
   subjectId: r.subject_id,
+  folderId: r.folder_id ?? null,
   name: r.name,
   size: Number(r.size),
   storagePath: r.storage_path,
@@ -376,6 +400,53 @@ export class SupabaseRepository implements Repository {
     check(await this.sb.from("subjects").delete().eq("id", id));
   }
 
+  // --- Carpetas dentro de asignaturas ----------------------------------------
+
+  async listFolders(subjectId: string): Promise<StudyFolder[]> {
+    const rows = check<StudyFolderRow[]>(
+      await this.sb
+        .from("study_folders")
+        .select("*")
+        .eq("subject_id", subjectId)
+        .order("position")
+        .order("name"),
+    );
+    return rows.map(toFolder);
+  }
+
+  async createFolder(subjectId: string, input: StudyFolderInput): Promise<StudyFolder> {
+    const existing = await this.listFolders(subjectId);
+    const row = check<StudyFolderRow>(
+      await this.sb
+        .from("study_folders")
+        .insert({
+          user_id: await this.userId(),
+          subject_id: subjectId,
+          parent_id: input.parentId ?? null,
+          name: input.name.trim() || "Nueva carpeta",
+          position: input.position ?? (existing.at(-1)?.position ?? -1) + 1,
+        })
+        .select()
+        .single(),
+    );
+    return toFolder(row);
+  }
+
+  async updateFolder(id: string, patch: Partial<StudyFolderInput>): Promise<StudyFolder> {
+    const payload: Record<string, unknown> = {};
+    if (patch.name !== undefined) payload.name = patch.name.trim() || "Carpeta";
+    if (patch.parentId !== undefined) payload.parent_id = patch.parentId;
+    if (patch.position !== undefined) payload.position = patch.position;
+    const row = check<StudyFolderRow>(
+      await this.sb.from("study_folders").update(payload).eq("id", id).select().single(),
+    );
+    return toFolder(row);
+  }
+
+  async deleteFolder(id: string): Promise<void> {
+    check(await this.sb.from("study_folders").delete().eq("id", id));
+  }
+
   // --- Apuntes ---------------------------------------------------------------
 
   async listNotes(subjectId: string): Promise<Note[]> {
@@ -414,6 +485,7 @@ export class SupabaseRepository implements Repository {
         .insert({
           user_id: await this.userId(),
           subject_id: subjectId,
+          folder_id: input?.folderId ?? null,
           title: input?.title ?? "Sin título",
           content: input?.content ?? "",
         })
@@ -424,7 +496,13 @@ export class SupabaseRepository implements Repository {
   }
 
   async updateNote(id: string, patch: Partial<NoteInput>): Promise<Note> {
-    const row = check<NoteRow>(await this.sb.from("notes").update(patch).eq("id", id).select().single());
+    const payload: Record<string, unknown> = {};
+    if (patch.title !== undefined) payload.title = patch.title;
+    if (patch.content !== undefined) payload.content = patch.content;
+    if (patch.folderId !== undefined) payload.folder_id = patch.folderId;
+    const row = check<NoteRow>(
+      await this.sb.from("notes").update(payload).eq("id", id).select().single(),
+    );
     return toNote(row);
   }
 
@@ -445,7 +523,7 @@ export class SupabaseRepository implements Repository {
     return rows.map(toPdf);
   }
 
-  async uploadPdf(subjectId: string, file: File): Promise<PdfDocument> {
+  async uploadPdf(subjectId: string, file: File, folderId?: string | null): Promise<PdfDocument> {
     assertPdf(file);
     const userId = await this.userId();
     const id = uid();
@@ -457,9 +535,30 @@ export class SupabaseRepository implements Repository {
     const row = check<PdfRow>(
       await this.sb
         .from("pdf_documents")
-        .insert({ id, user_id: userId, subject_id: subjectId, name: file.name, size: file.size, storage_path: path })
+        .insert({
+          id,
+          user_id: userId,
+          subject_id: subjectId,
+          folder_id: folderId ?? null,
+          name: file.name,
+          size: file.size,
+          storage_path: path,
+        })
         .select()
         .single(),
+    );
+    return toPdf(row);
+  }
+
+  async updatePdf(
+    id: string,
+    patch: { name?: string; folderId?: string | null },
+  ): Promise<PdfDocument> {
+    const payload: Record<string, unknown> = {};
+    if (patch.name !== undefined) payload.name = patch.name;
+    if (patch.folderId !== undefined) payload.folder_id = patch.folderId;
+    const row = check<PdfRow>(
+      await this.sb.from("pdf_documents").update(payload).eq("id", id).select().single(),
     );
     return toPdf(row);
   }

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useFocusMode } from "@/components/shell/FocusContext";
 import { Modal } from "@/components/ui/Modal";
+import { classifyImportedEntry, type ImportedFileEntry } from "@/lib/folder-import";
 import { isCardDue } from "@/lib/fsrs";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import { ensureSeed } from "@/lib/seed";
@@ -32,6 +33,7 @@ import type {
   FlashcardRating,
   Note,
   PdfDocument,
+  StudyFolder,
   StudyStats,
   StudySubTab,
   Subject,
@@ -60,6 +62,7 @@ const EMPTY_STUDY_STATS: StudyStats = {
 
 type ConfirmTarget =
   | { kind: "subject"; item: Subject }
+  | { kind: "folder"; item: StudyFolder }
   | { kind: "note"; item: Note }
   | { kind: "pdf"; item: PdfDocument }
   | null;
@@ -74,6 +77,7 @@ export function StudyWorkspace() {
 
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [activeSubjectId, setActiveSubjectId] = useState<string | null>(null);
+  const [folders, setFolders] = useState<StudyFolder[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [pdfs, setPdfs] = useState<PdfDocument[]>([]);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
@@ -102,6 +106,7 @@ export function StudyWorkspace() {
   });
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget>(null);
   const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [importingFolder, setImportingFolder] = useState<string | null>(null);
   const [aiPdfId, setAiPdfId] = useState<string | null>(null);
   const [selection, setSelection] = useState("");
   const editorRef = useRef<NoteEditorHandle>(null);
@@ -113,10 +118,12 @@ export function StudyWorkspace() {
 
   const loadSubjectData = useCallback(
     async (r: Repository, subjectId: string, preferredNoteId?: string | null) => {
-      const [noteList, pdfList] = await Promise.all([
+      const [folderList, noteList, pdfList] = await Promise.all([
+        r.listFolders(subjectId).catch(() => [] as StudyFolder[]),
         r.listNotes(subjectId),
         r.listPdfs(subjectId),
       ]);
+      setFolders(folderList);
       setNotes(noteList);
       setPdfs(pdfList);
       setActiveNoteId((prev) => {
@@ -265,6 +272,7 @@ export function StudyWorkspace() {
         content: `# ${created.name}\n\nEmpieza a escribir tus apuntes aquí.\n`,
       });
       setNotes([firstNote]);
+      setFolders([]);
       setPdfs([]);
       setActiveNoteId(firstNote.id);
       setActivePdfId(null);
@@ -288,11 +296,20 @@ export function StudyWorkspace() {
         if (nextId) {
           await loadSubjectData(repo, nextId);
         } else {
+          setFolders([]);
           setNotes([]);
           setPdfs([]);
           setActiveNoteId(null);
           setActivePdfId(null);
         }
+      }
+      return;
+    }
+
+    if (target.kind === "folder") {
+      await repo.deleteFolder(target.item.id);
+      if (activeSubjectId) {
+        await loadSubjectData(repo, activeSubjectId, activeNoteId);
       }
       return;
     }
@@ -319,17 +336,133 @@ export function StudyWorkspace() {
 
   // --- Handlers de Apuntes ---------------------------------------------------
 
-  async function handleCreateNote() {
+  async function handleCreateNote(folderId: string | null = null) {
     if (!repo || !activeSubjectId) return;
     const created = await repo.createNote(activeSubjectId, {
       title: "Nuevo apunte",
       content: "# Nuevo apunte\n\n",
+      folderId,
     });
     setNotes((prev) => [created, ...prev]);
     setAllNotes((prev) => [created, ...prev]);
     setActiveNoteId(created.id);
     setActivePdfId(null);
     setMobileDrawer("none");
+  }
+
+  // --- Handlers de Carpetas e Importación ------------------------------------
+
+  async function handleCreateFolder(name: string, parentId: string | null) {
+    if (!repo || !activeSubjectId) return;
+    const created = await repo.createFolder(activeSubjectId, { name, parentId });
+    setFolders((prev) => [...prev, created]);
+  }
+
+  async function handleRenameFolder(folder: StudyFolder, newName: string) {
+    if (!repo) return;
+    const updated = await repo.updateFolder(folder.id, { name: newName });
+    setFolders((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+  }
+
+  async function handleMoveNoteToFolder(noteId: string, folderId: string | null) {
+    if (!repo) return;
+    const updated = await repo.updateNote(noteId, { folderId });
+    setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+    setAllNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+  }
+
+  async function handleMovePdfToFolder(pdfId: string, folderId: string | null) {
+    if (!repo) return;
+    const updated = await repo.updatePdf(pdfId, { folderId });
+    setPdfs((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  }
+
+  async function handleImportFolder(entries: ImportedFileEntry[], targetParentId: string | null) {
+    if (!repo || !activeSubjectId || entries.length === 0) return;
+
+    const classified = entries.map(classifyImportedEntry);
+    const importables = classified.filter((c) => c.kind !== "skipped");
+    if (importables.length === 0) {
+      setBannerError("No se encontraron archivos .md, .txt o .pdf en la carpeta seleccionada.");
+      return;
+    }
+
+    setBannerError(null);
+    setImportingFolder(`Importando 0/${importables.length}…`);
+
+    try {
+      const folderCache = new Map<string, StudyFolder>();
+      for (const f of folders) {
+        folderCache.set(`${f.parentId ?? "root"}::${f.name.toLowerCase()}`, f);
+      }
+
+      const createdFolders: StudyFolder[] = [];
+      const ensureFolderPath = async (segments: string[]): Promise<string | null> => {
+        let parentId: string | null = targetParentId;
+        for (const seg of segments) {
+          const clean = seg.trim();
+          if (!clean) continue;
+          const key = `${parentId ?? "root"}::${clean.toLowerCase()}`;
+          let existing = folderCache.get(key);
+          if (!existing) {
+            existing = await repo.createFolder(activeSubjectId, { name: clean, parentId });
+            folderCache.set(key, existing);
+            createdFolders.push(existing);
+          }
+          parentId = existing.id;
+        }
+        return parentId;
+      };
+
+      const createdNotes: Note[] = [];
+      const createdPdfs: PdfDocument[] = [];
+      let done = 0;
+
+      for (const item of importables) {
+        done += 1;
+        setImportingFolder(`Importando ${done}/${importables.length}…`);
+        const folderId = await ensureFolderPath(item.folderSegments);
+
+        if (item.kind === "note") {
+          const text = await item.file.text();
+          const note = await repo.createNote(activeSubjectId, {
+            title: item.title,
+            content: text,
+            folderId,
+          });
+          createdNotes.push(note);
+          try {
+            const parsed = parseRemNoteMarkdown(note.content, note.id);
+            if (parsed.length > 0) {
+              await repo.syncNoteFlashcards(note.id, activeSubjectId, parsed);
+            }
+          } catch {
+            // No interrumpir importación
+          }
+        } else if (item.kind === "pdf") {
+          const pdf = await repo.uploadPdf(activeSubjectId, item.file, folderId);
+          createdPdfs.push(pdf);
+        }
+      }
+
+      if (createdFolders.length > 0) {
+        setFolders((prev) => [...prev, ...createdFolders]);
+      }
+      if (createdNotes.length > 0) {
+        setNotes((prev) => [...createdNotes, ...prev]);
+        setAllNotes((prev) => [...createdNotes, ...prev]);
+        setActiveNoteId(createdNotes[0].id);
+        setActivePdfId(null);
+      }
+      if (createdPdfs.length > 0) {
+        setPdfs((prev) => [...createdPdfs, ...prev]);
+      }
+      await refreshFlashcards(repo);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Error al importar la carpeta.");
+    } finally {
+      setImportingFolder(null);
+    }
   }
 
   const refreshFlashcards = useCallback(async (activeRepo: Repository) => {
@@ -660,7 +793,7 @@ export function StudyWorkspace() {
 
   // --- Handlers de PDFs ------------------------------------------------------
 
-  async function handleUploadPdfs(fileList: FileList | File[]) {
+  async function handleUploadPdfs(fileList: FileList | File[], folderId: string | null = null) {
     if (!repo || !activeSubjectId) return;
     const files = Array.from(fileList);
     if (!files.length) return;
@@ -669,7 +802,7 @@ export function StudyWorkspace() {
     try {
       const uploaded: PdfDocument[] = [];
       for (const file of files) {
-        uploaded.push(await repo.uploadPdf(activeSubjectId, file));
+        uploaded.push(await repo.uploadPdf(activeSubjectId, file, folderId));
       }
       setPdfs((prev) => [...uploaded, ...prev]);
       if (uploaded[0]) {
@@ -733,31 +866,39 @@ export function StudyWorkspace() {
     <SubjectSidebar
       subjects={subjects}
       activeSubjectId={activeSubjectId}
+      folders={folders}
       notes={notes}
       pdfs={pdfs}
       activeNoteId={activeNoteId}
       activePdfId={activePdfId}
       uploadingPdf={uploadingPdf}
+      importingFolder={importingFolder}
       onSelectSubject={(id) => void handleSelectSubject(id)}
       onCreateSubject={() => setSubjectModal({ open: true, editing: null })}
       onEditSubject={(s) => setSubjectModal({ open: true, editing: s })}
       onDeleteSubject={(s) => setConfirmTarget({ kind: "subject", item: s })}
+      onCreateFolder={handleCreateFolder}
+      onRenameFolder={handleRenameFolder}
+      onDeleteFolder={(f) => setConfirmTarget({ kind: "folder", item: f })}
+      onImportFolder={handleImportFolder}
       onSelectNote={(id) => {
         setActiveNoteId(id);
         setActivePdfId(null);
         setSelection("");
         setMobileDrawer("none");
       }}
-      onCreateNote={() => void handleCreateNote()}
+      onCreateNote={(folderId) => void handleCreateNote(folderId ?? null)}
       onDeleteNote={(n) => setConfirmTarget({ kind: "note", item: n })}
       onSelectPdf={(id) => {
         setActivePdfId(id);
         setAiPdfId(id);
         setMobileDrawer("none");
       }}
-      onUploadPdfs={(files) => void handleUploadPdfs(files)}
+      onUploadPdfs={(files, folderId) => void handleUploadPdfs(files, folderId ?? null)}
       onDeletePdf={(p) => setConfirmTarget({ kind: "pdf", item: p })}
       onAskAiAboutPdf={handleAskAiAboutPdf}
+      onMoveNoteToFolder={(noteId, folderId) => void handleMoveNoteToFolder(noteId, folderId)}
+      onMovePdfToFolder={(pdfId, folderId) => void handleMovePdfToFolder(pdfId, folderId)}
     />
   );
 
@@ -1097,11 +1238,17 @@ export function StudyWorkspace() {
         title={
           confirmTarget?.kind === "subject"
             ? "Eliminar asignatura"
-            : confirmTarget?.kind === "note"
-              ? "Eliminar apunte"
-              : "Eliminar PDF"
+            : confirmTarget?.kind === "folder"
+              ? "Eliminar carpeta"
+              : confirmTarget?.kind === "note"
+                ? "Eliminar apunte"
+                : "Eliminar PDF"
         }
-        subtitle="Esta acción no se puede deshacer."
+        subtitle={
+          confirmTarget?.kind === "folder"
+            ? "Los apuntes y PDFs dentro pasarán a la raíz de la asignatura."
+            : "Esta acción no se puede deshacer."
+        }
         maxWidthClass="max-w-sm"
       >
         <div className="space-y-4">
@@ -1110,6 +1257,13 @@ export function StudyWorkspace() {
               <>
                 Se eliminará <strong className="text-label">{confirmTarget.item.name}</strong> junto
                 con todos sus apuntes y PDFs adjuntos.
+              </>
+            )}
+            {confirmTarget?.kind === "folder" && (
+              <>
+                ¿Seguro que quieres eliminar la carpeta{" "}
+                <strong className="text-label">{confirmTarget.item.name}</strong> y sus subcarpetas?
+                Los apuntes y PDFs no se borrarán.
               </>
             )}
             {confirmTarget?.kind === "note" && (

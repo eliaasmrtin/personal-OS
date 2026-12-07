@@ -12,20 +12,38 @@ export interface Subject {
 
 export type SubjectInput = Pick<Subject, "name" | "color" | "icon"> & { position?: number };
 
+export interface StudyFolder {
+  id: string;
+  subjectId: string;
+  parentId: string | null;
+  name: string;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type StudyFolderInput = {
+  name: string;
+  parentId?: string | null;
+  position?: number;
+};
+
 export interface Note {
   id: string;
   subjectId: string;
+  folderId?: string | null;
   title: string;
   content: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export type NoteInput = Pick<Note, "title" | "content">;
+export type NoteInput = Pick<Note, "title" | "content"> & { folderId?: string | null };
 
 export interface PdfDocument {
   id: string;
   subjectId: string;
+  folderId?: string | null;
   name: string;
   size: number;
   storagePath: string;

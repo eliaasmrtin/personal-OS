@@ -88,9 +88,10 @@ Personal OS/
     ├── access-gate.ts            # Token HMAC-SHA256, comparación en tiempo constante y validación de cookie
     ├── types.ts                  # Modelos de dominio (Briefing + Estudio + Economía + Agenda + AIStreamEvent)
     ├── storage.ts                # Interfaz Repository + selección Supabase/Local
-    ├── storage-local.ts          # Implementación IndexedDB (v5: estudio + flashcards/imágenes + exámenes + economía + briefing)
+    ├── storage-local.ts          # Implementación IndexedDB (v6: estudio + carpetas + flashcards/imágenes + exámenes + economía + briefing)
     ├── storage-supabase.ts       # Implementación Supabase (Postgres + Storage)
     ├── supabase-client.ts        # Cliente Supabase (solo si hay env vars)
+    ├── folder-import.ts          # Importación recursiva de carpetas (.md, .txt, .pdf) por selector o drag & drop
     ├── remnote-parser.ts         # Parser exacto de sintaxis RemNote (>>, <<, <>, ::, ;;, >>>, {{}}) con soporte LaTeX
     ├── fsrs.ts                   # Motor FSRS-5 de repetición espaciada (curva de olvido, intervalos y estados)
     ├── exam-scheduler.ts         # Planificador automático de exámenes (Clases y Centro PAU) sobre FSRS-5
@@ -205,8 +206,8 @@ erDiagram
   }
 ```
 
-- En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` (`<user_id>/<subject_id>/<pdf_id>.pdf`) y bucket privado `flashcard-images` (`<user_id>/<subject_id>/<image_id>.<ext>`). Incluye tablas `flashcards` (con `image_occlusion jsonb`), `flashcard_reviews`, `study_stats` y `exams` (Fase 5A/5B). Ver `supabase/schema.sql`.
-- En **local**: base IndexedDB `personal-os` (v5) con stores `subjects`, `notes`, `pdfs`, `pdf_blobs`,
+- En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` (`<user_id>/<subject_id>/<pdf_id>.pdf`) y bucket privado `flashcard-images` (`<user_id>/<subject_id>/<image_id>.<ext>`). Incluye `study_folders` (carpetas anidadas dentro de asignaturas), `flashcards` (con `image_occlusion jsonb`), `flashcard_reviews`, `study_stats` y `exams`. Ver `supabase/schema.sql`.
+- En **local**: base IndexedDB `personal-os` (v6) con stores `subjects`, `study_folders`, `notes`, `pdfs`, `pdf_blobs`,
   `accounts`, `portfolio_positions`, `transactions`, `daily_briefings`, `briefing_preferences`, `flashcards`, `flashcard_reviews`, `study_stats`, `flashcard_images` y `exams`.
 
 ### Interfaz del repositorio (`lib/storage.ts`)
@@ -219,6 +220,12 @@ interface Repository {
   updateSubject(id: string, patch: Partial<SubjectInput>): Promise<Subject>;
   deleteSubject(id: string): Promise<void>;          // borra en cascada apuntes y PDFs
 
+  // Carpetas dentro de asignaturas
+  listFolders(subjectId: string): Promise<StudyFolder[]>;
+  createFolder(subjectId: string, input: StudyFolderInput): Promise<StudyFolder>;
+  updateFolder(id: string, patch: Partial<StudyFolderInput>): Promise<StudyFolder>;
+  deleteFolder(id: string): Promise<void>;
+
   listNotes(subjectId: string): Promise<Note[]>;
   listAllNotes(): Promise<Note[]>;
   getLatestNote(): Promise<Note | null>;
@@ -227,7 +234,8 @@ interface Repository {
   deleteNote(id: string): Promise<void>;
 
   listPdfs(subjectId: string): Promise<PdfDocument[]>;
-  uploadPdf(subjectId: string, file: File): Promise<PdfDocument>;
+  uploadPdf(subjectId: string, file: File, folderId?: string | null): Promise<PdfDocument>;
+  updatePdf(id: string, patch: { name?: string; folderId?: string | null }): Promise<PdfDocument>;
   getPdfBlob(pdf: PdfDocument): Promise<Blob>;
   deletePdf(pdf: PdfDocument): Promise<void>;
 

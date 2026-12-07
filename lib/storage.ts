@@ -25,6 +25,8 @@ import type {
   PdfDocument,
   PortfolioPosition,
   PortfolioPositionInput,
+  StudyFolder,
+  StudyFolderInput,
   StudyStats,
   Subject,
   SubjectInput,
@@ -46,6 +48,12 @@ export interface Repository {
   /** Elimina la asignatura junto con sus apuntes y PDFs. */
   deleteSubject(id: string): Promise<void>;
 
+  // Carpetas dentro de asignaturas
+  listFolders(subjectId: string): Promise<StudyFolder[]>;
+  createFolder(subjectId: string, input: StudyFolderInput): Promise<StudyFolder>;
+  updateFolder(id: string, patch: Partial<StudyFolderInput>): Promise<StudyFolder>;
+  deleteFolder(id: string): Promise<void>;
+
   // Apuntes
   listNotes(subjectId: string): Promise<Note[]>;
   listAllNotes(): Promise<Note[]>;
@@ -56,7 +64,8 @@ export interface Repository {
 
   // PDFs
   listPdfs(subjectId: string): Promise<PdfDocument[]>;
-  uploadPdf(subjectId: string, file: File): Promise<PdfDocument>;
+  uploadPdf(subjectId: string, file: File, folderId?: string | null): Promise<PdfDocument>;
+  updatePdf(id: string, patch: { name?: string; folderId?: string | null }): Promise<PdfDocument>;
   getPdfBlob(pdf: PdfDocument): Promise<Blob>;
   deletePdf(pdf: PdfDocument): Promise<void>;
 

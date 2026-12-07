@@ -26,6 +26,8 @@ import type {
   PdfDocument,
   PortfolioPosition,
   PortfolioPositionInput,
+  StudyFolder,
+  StudyFolderInput,
   StudyStats,
   Subject,
   SubjectInput,
@@ -36,11 +38,12 @@ import type {
 import { getLocalDateKey, nowIso, uid } from "./utils";
 
 const DB_NAME = "personal-os";
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 type StoreName =
   | "subjects"
+  | "study_folders"
   | "notes"
   | "pdfs"
   | "pdf_blobs"
@@ -61,6 +64,9 @@ function openDb(): Promise<IDBDatabase> {
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains("subjects")) db.createObjectStore("subjects", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("study_folders")) {
+        db.createObjectStore("study_folders", { keyPath: "id" }).createIndex("subjectId", "subjectId");
+      }
       if (!db.objectStoreNames.contains("notes")) {
         db.createObjectStore("notes", { keyPath: "id" }).createIndex("subjectId", "subjectId");
       }
@@ -189,20 +195,103 @@ export class LocalRepository implements Repository {
   }
 
   async deleteSubject(id: string): Promise<void> {
-    const [notes, pdfs, cards] = await Promise.all([
+    const [folders, notes, pdfs, cards] = await Promise.all([
+      this.listFolders(id),
       this.listNotes(id),
       this.listPdfs(id),
       this.getAllByIndex<Flashcard>("flashcards", "subjectId", id),
     ]);
     const db = await this.db();
-    const tx = db.transaction(["subjects", "notes", "pdfs", "pdf_blobs", "flashcards"], "readwrite");
+    const tx = db.transaction(
+      ["subjects", "study_folders", "notes", "pdfs", "pdf_blobs", "flashcards"],
+      "readwrite",
+    );
     tx.objectStore("subjects").delete(id);
+    folders.forEach((f) => tx.objectStore("study_folders").delete(f.id));
     notes.forEach((n) => tx.objectStore("notes").delete(n.id));
     pdfs.forEach((p) => {
       tx.objectStore("pdfs").delete(p.id);
       tx.objectStore("pdf_blobs").delete(p.id);
     });
     cards.forEach((c) => tx.objectStore("flashcards").delete(c.id));
+    await txDone(tx);
+  }
+
+  // --- Carpetas dentro de asignaturas ----------------------------------------
+
+  async listFolders(subjectId: string): Promise<StudyFolder[]> {
+    const folders = await this.getAllByIndex<StudyFolder>("study_folders", "subjectId", subjectId);
+    return folders.sort((a, b) => a.position - b.position || a.name.localeCompare(b.name, "es"));
+  }
+
+  async createFolder(subjectId: string, input: StudyFolderInput): Promise<StudyFolder> {
+    const existing = await this.listFolders(subjectId);
+    const now = nowIso();
+    const folder: StudyFolder = {
+      id: uid(),
+      subjectId,
+      parentId: input.parentId ?? null,
+      name: input.name.trim() || "Nueva carpeta",
+      position: input.position ?? (existing.at(-1)?.position ?? -1) + 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.put("study_folders", folder);
+    return folder;
+  }
+
+  async updateFolder(id: string, patch: Partial<StudyFolderInput>): Promise<StudyFolder> {
+    const current = await this.get<StudyFolder>("study_folders", id);
+    if (!current) throw new Error("Carpeta no encontrada");
+    const next: StudyFolder = {
+      ...current,
+      ...patch,
+      name: patch.name !== undefined ? patch.name.trim() || current.name : current.name,
+      parentId: patch.parentId !== undefined ? patch.parentId : current.parentId,
+      updatedAt: nowIso(),
+    };
+    await this.put("study_folders", next);
+    return next;
+  }
+
+  async deleteFolder(id: string): Promise<void> {
+    const target = await this.get<StudyFolder>("study_folders", id);
+    if (!target) return;
+    const [allFolders, notes, pdfs] = await Promise.all([
+      this.listFolders(target.subjectId),
+      this.listNotes(target.subjectId),
+      this.listPdfs(target.subjectId),
+    ]);
+
+    const toDelete = new Set<string>([id]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const f of allFolders) {
+        if (f.parentId && toDelete.has(f.parentId) && !toDelete.has(f.id)) {
+          toDelete.add(f.id);
+          changed = true;
+        }
+      }
+    }
+
+    const db = await this.db();
+    const tx = db.transaction(["study_folders", "notes", "pdfs"], "readwrite");
+    const folderStore = tx.objectStore("study_folders");
+    const noteStore = tx.objectStore("notes");
+    const pdfStore = tx.objectStore("pdfs");
+
+    for (const fid of toDelete) folderStore.delete(fid);
+    for (const n of notes) {
+      if (n.folderId && toDelete.has(n.folderId)) {
+        noteStore.put({ ...n, folderId: null, updatedAt: nowIso() });
+      }
+    }
+    for (const p of pdfs) {
+      if (p.folderId && toDelete.has(p.folderId)) {
+        pdfStore.put({ ...p, folderId: null });
+      }
+    }
     await txDone(tx);
   }
 
@@ -229,6 +318,7 @@ export class LocalRepository implements Repository {
     const note: Note = {
       id: uid(),
       subjectId,
+      folderId: input?.folderId ?? null,
       title: input?.title ?? "Sin título",
       content: input?.content ?? "",
       createdAt: now,
@@ -262,12 +352,13 @@ export class LocalRepository implements Repository {
     return pdfs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  async uploadPdf(subjectId: string, file: File): Promise<PdfDocument> {
+  async uploadPdf(subjectId: string, file: File, folderId?: string | null): Promise<PdfDocument> {
     assertPdf(file);
     const id = uid();
     const pdf: PdfDocument = {
       id,
       subjectId,
+      folderId: folderId ?? null,
       name: file.name,
       size: file.size,
       storagePath: `local/${subjectId}/${id}.pdf`,
@@ -281,6 +372,21 @@ export class LocalRepository implements Repository {
     tx.objectStore("pdf_blobs").put(blob, id);
     await txDone(tx);
     return pdf;
+  }
+
+  async updatePdf(
+    id: string,
+    patch: { name?: string; folderId?: string | null },
+  ): Promise<PdfDocument> {
+    const current = await this.get<PdfDocument>("pdfs", id);
+    if (!current) throw new Error("PDF no encontrado");
+    const next: PdfDocument = {
+      ...current,
+      name: patch.name !== undefined ? patch.name : current.name,
+      folderId: patch.folderId !== undefined ? patch.folderId : (current.folderId ?? null),
+    };
+    await this.put("pdfs", next);
+    return next;
   }
 
   async getPdfBlob(pdf: PdfDocument): Promise<Blob> {

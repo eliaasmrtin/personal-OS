@@ -416,12 +416,51 @@ drop policy if exists "flashcard_images_delete_own" on storage.objects;
 create policy "flashcard_images_delete_own" on storage.objects
   for delete using (bucket_id = 'flashcard-images' and (storage.foldername(name))[1] = auth.uid()::text);
 
+-- =============================================================================
+-- Carpetas dentro de Asignaturas (Modo Estudio)
+-- =============================================================================
+
+create table if not exists public.study_folders (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  subject_id  uuid not null references public.subjects (id) on delete cascade,
+  parent_id   uuid references public.study_folders (id) on delete cascade,
+  name        text not null check (char_length(name) between 1 and 120),
+  position    integer not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+create index if not exists study_folders_subject_idx
+  on public.study_folders (subject_id, parent_id, position);
+
+drop trigger if exists study_folders_updated_at on public.study_folders;
+create trigger study_folders_updated_at
+  before update on public.study_folders
+  for each row execute function public.set_updated_at();
+
+alter table public.study_folders enable row level security;
+
+drop policy if exists "study_folders_owner" on public.study_folders;
+create policy "study_folders_owner" on public.study_folders
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+alter table public.notes
+  add column if not exists folder_id uuid references public.study_folders (id) on delete set null;
+
+alter table public.pdf_documents
+  add column if not exists folder_id uuid references public.study_folders (id) on delete set null;
+
+create index if not exists notes_folder_idx on public.notes (folder_id);
+create index if not exists pdf_documents_folder_idx on public.pdf_documents (folder_id);
+
 -- -----------------------------------------------------------------------------
 -- Permisos explícitos para roles de PostgREST (proyectos Supabase con grants restringidos)
 -- -----------------------------------------------------------------------------
 grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on table
   public.subjects,
+  public.study_folders,
   public.notes,
   public.pdf_documents,
   public.accounts,
