@@ -26,7 +26,9 @@ const RANGE_MAP: Record<ChartRange, { yahooRange: string; interval: string }> = 
   "3M": { yahooRange: "3mo", interval: "1d" },
   "6M": { yahooRange: "6mo", interval: "1d" },
   "1A": { yahooRange: "1y", interval: "1d" },
+  "3A": { yahooRange: "3y", interval: "1wk" },
   "5A": { yahooRange: "5y", interval: "1wk" },
+  MAX: { yahooRange: "max", interval: "1mo" },
 };
 
 interface RawChartQuote {
@@ -396,7 +398,7 @@ function formatPointLabel(tsSec: number, range: ChartRange): string {
       minute: "2-digit",
     });
   }
-  if (range === "1A" || range === "5A") {
+  if (range === "1A" || range === "3A" || range === "5A" || range === "MAX") {
     return d.toLocaleDateString("es-ES", { month: "short", year: "2-digit" });
   }
   return d.toLocaleDateString("es-ES", { day: "2-digit", month: "short" });

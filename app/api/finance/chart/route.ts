@@ -5,7 +5,17 @@ import type { ChartRange } from "@/lib/types";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const VALID_RANGES = new Set<ChartRange>(["1D", "1S", "1M", "3M", "6M", "1A", "5A"]);
+const VALID_RANGES = new Set<ChartRange>([
+  "1D",
+  "1S",
+  "1M",
+  "3M",
+  "6M",
+  "1A",
+  "3A",
+  "5A",
+  "MAX",
+]);
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);

@@ -628,7 +628,7 @@ export interface AssetSearchResult {
   exchange: string;
 }
 
-export type ChartRange = "1D" | "1S" | "1M" | "3M" | "6M" | "1A" | "5A";
+export type ChartRange = "1D" | "1S" | "1M" | "3M" | "6M" | "1A" | "3A" | "5A" | "MAX";
 
 export interface AssetChartPoint {
   timestamp: number;

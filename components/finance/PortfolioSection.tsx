@@ -1,7 +1,16 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState } from "react";
-import { ChevronDown, ChevronUp, LoaderCircle, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  CalendarClock,
+  ChevronDown,
+  ChevronUp,
+  LoaderCircle,
+  Pencil,
+  Plus,
+  Repeat,
+  Trash2,
+} from "lucide-react";
 import {
   Area,
   AreaChart,
@@ -17,27 +26,53 @@ import {
   formatNativePrice,
   formatPct,
 } from "@/lib/finance-catalog";
-import type { AssetDetail, ChartRange, MarketQuote, PortfolioPosition } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import {
+  computeDefaultAllocations,
+  getMonthlyContributionDates,
+  isDcaDueThisMonth,
+  useDcaPlan,
+} from "@/lib/portfolio-dca";
+import type {
+  Account,
+  AssetDetail,
+  ChartRange,
+  MarketQuote,
+  PortfolioPosition,
+} from "@/lib/types";
+import { cn, getLocalDateKey } from "@/lib/utils";
 import { useChartCollapsed } from "./chart-collapse";
+import { DcaModal, type DcaBuyPayload } from "./DcaModal";
 import { Money } from "./PrivacyValue";
 
 interface PortfolioSectionProps {
   positions: PortfolioPosition[];
   quotes: Record<string, MarketQuote>;
+  accounts: Account[];
   privacy: boolean;
   onInspectSymbol?: (symbol: string) => void;
   onAdd: () => void;
   onEdit: (pos: PortfolioPosition) => void;
   onDelete: (pos: PortfolioPosition) => void;
+  onExecuteDcaBuy: (payload: DcaBuyPayload) => Promise<void>;
 }
 
-const PORTFOLIO_RANGES: ChartRange[] = ["1D", "1S", "1M", "3M", "6M", "1A", "5A"];
+const PORTFOLIO_RANGES: { id: ChartRange; label: string }[] = [
+  { id: "1D", label: "1D" },
+  { id: "1S", label: "1S" },
+  { id: "1M", label: "1M" },
+  { id: "3M", label: "3M" },
+  { id: "6M", label: "6M" },
+  { id: "1A", label: "1A" },
+  { id: "3A", label: "3A" },
+  { id: "MAX", label: "Máx" },
+];
 
 interface PortfolioCurvePoint {
   bucketKey: string;
   label: string;
   valueEur: number;
+  investedEur: number;
+  gainEur: number;
   pct: number;
 }
 
@@ -52,18 +87,69 @@ function getBucketKey(timestamp: number, range: ChartRange): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+function shiftDays(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function resolveWindowStart(range: ChartRange, startDate: string, todayKey: string): string {
+  if (range === "1M") {
+    const w = shiftDays(todayKey, -31);
+    return w > startDate ? w : startDate;
+  }
+  if (range === "3M") {
+    const w = shiftDays(todayKey, -92);
+    return w > startDate ? w : startDate;
+  }
+  if (range === "6M") {
+    const w = shiftDays(todayKey, -183);
+    return w > startDate ? w : startDate;
+  }
+  if (range === "1A") {
+    const w = shiftDays(todayKey, -366);
+    return w > startDate ? w : startDate;
+  }
+  if (range === "3A") {
+    const w = shiftDays(todayKey, -365 * 3);
+    return w > startDate ? w : startDate;
+  }
+  return startDate;
+}
+
+function resolveFetchRange(range: ChartRange, startDate: string, todayKey: string): ChartRange {
+  if (range === "1D" || range === "1S") return range;
+  const startMs = new Date(`${startDate}T00:00:00Z`).getTime();
+  const todayMs = new Date(`${todayKey}T00:00:00Z`).getTime();
+  const daysSinceStart = Math.max(1, Math.round((todayMs - startMs) / (24 * 60 * 60 * 1000)));
+  if (daysSinceStart <= 366) return "1A";
+  if (daysSinceStart <= 365 * 3) return "3A";
+  return "MAX";
+}
+
+function formatStartMonthBadge(startDate: string): string {
+  const [y, m] = startDate.split("-").map(Number);
+  if (!y || !m) return startDate;
+  const d = new Date(y, m - 1, 1);
+  return d.toLocaleDateString("es-ES", { month: "short", year: "numeric" });
+}
+
 export function PortfolioSection({
   positions,
   quotes,
+  accounts,
   privacy,
   onInspectSymbol,
   onAdd,
   onEdit,
   onDelete,
+  onExecuteDcaBuy,
 }: PortfolioSectionProps) {
   const gradId = useId();
   const [chartCollapsed, toggleChartCollapsed] = useChartCollapsed("portfolio");
-  const [range, setRange] = useState<ChartRange>("6M");
+  const [range, setRange] = useState<ChartRange>("1A");
+  const [dcaModalOpen, setDcaModalOpen] = useState(false);
+  const [dcaPlan, saveDcaPlan] = useDcaPlan();
   const [chartState, setChartState] = useState<{
     key: string;
     seriesByTicker: Record<string, AssetDetail>;
@@ -91,11 +177,15 @@ export function PortfolioSection({
   const totalPnl = totalValue - totalCost;
   const totalPnlPct = totalCost > 0 ? (totalPnl / totalCost) * 100 : 0;
 
+  const todayKey = getLocalDateKey();
+  const dcaDueNow = positions.length > 0 && isDcaDueThisMonth(dcaPlan);
+  const fetchRange = resolveFetchRange(range, dcaPlan.startDate, todayKey);
+
   const uniqueTickers = useMemo(
     () => Array.from(new Set(positions.map((p) => p.ticker))),
     [positions],
   );
-  const chartKey = `${uniqueTickers.join(",")}:${range}`;
+  const chartKey = `${uniqueTickers.join(",")}:${fetchRange}`;
   const isFetchingChart =
     !chartCollapsed && uniqueTickers.length > 0 && chartState?.key !== chartKey;
 
@@ -108,7 +198,7 @@ export function PortfolioSection({
     Promise.allSettled(
       uniqueTickers.map(async (ticker) => {
         const res = await fetch(
-          `/api/finance/chart?symbol=${encodeURIComponent(ticker)}&range=${range}`,
+          `/api/finance/chart?symbol=${encodeURIComponent(ticker)}&range=${fetchRange}`,
           { signal: controller.signal },
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -134,13 +224,16 @@ export function PortfolioSection({
       active = false;
       controller.abort();
     };
-  }, [chartCollapsed, uniqueTickers, range, chartKey]);
+  }, [chartCollapsed, uniqueTickers, fetchRange, chartKey]);
 
   const portfolioCurve = useMemo(() => {
     const activeSeries = chartState?.seriesByTicker ?? {};
     const bucketLabels = new Map<string, string>();
     const perTickerBuckets = new Map<string, Map<string, number>>();
     const firstPriceByTicker = new Map<string, number>();
+
+    const isIntraday = range === "1D" || range === "1S";
+    const priceRange = isIntraday ? range : fetchRange;
 
     for (const ticker of uniqueTickers) {
       const detail = activeSeries[ticker];
@@ -155,8 +248,9 @@ export function PortfolioSection({
       for (const pt of detail.points) {
         const priceEur = pt.price * eurFactor;
         if (!Number.isFinite(priceEur) || priceEur <= 0) continue;
+        const bKey = getBucketKey(pt.timestamp, priceRange);
+        if (!isIntraday && bKey < dcaPlan.startDate) continue;
         if (firstEur === null) firstEur = priceEur;
-        const bKey = getBucketKey(pt.timestamp, range);
         bucketMap.set(bKey, priceEur);
         if (!bucketLabels.has(bKey)) {
           bucketLabels.set(bKey, pt.label);
@@ -173,78 +267,241 @@ export function PortfolioSection({
     if (sortedBuckets.length < 2 || perTickerBuckets.size === 0) {
       return {
         points: [] as PortfolioCurvePoint[],
-        periodChangeEur: 0,
-        periodChangePct: 0,
+        periodGainEur: 0,
+        periodGainPct: 0,
         lowEur: null as number | null,
         highEur: null as number | null,
         maxDrawdownPct: null as number | null,
         startEur: null as number | null,
+        clampedToStart: false,
       };
     }
 
     const lastKnownPrice = new Map<string, number>(firstPriceByTicker);
-    const rawPoints: { bucketKey: string; label: string; valueEur: number }[] = [];
+
+    // En rangos intradía (1D/1S) usamos participaciones actuales; en históricos simulamos DCA mensual
+    if (isIntraday) {
+      const rawPoints = sortedBuckets.map((bKey) => {
+        for (const [ticker, bMap] of perTickerBuckets.entries()) {
+          const v = bMap.get(bKey);
+          if (v !== undefined) lastKnownPrice.set(ticker, v);
+        }
+        let valueEur = 0;
+        for (const item of enriched) {
+          const unitEur = lastKnownPrice.get(item.pos.ticker) ?? item.unitPriceEur;
+          valueEur += item.pos.shares * unitEur;
+        }
+        return {
+          bucketKey: bKey,
+          label: bucketLabels.get(bKey) ?? bKey,
+          valueEur: Number(valueEur.toFixed(2)),
+        };
+      });
+
+      const firstVal = rawPoints[0].valueEur;
+      const lastVal = rawPoints[rawPoints.length - 1].valueEur;
+      let lowEur = firstVal;
+      let highEur = firstVal;
+      let peakEur = firstVal;
+      let maxDd = 0;
+
+      const points: PortfolioCurvePoint[] = rawPoints.map((pt) => {
+        if (pt.valueEur < lowEur) lowEur = pt.valueEur;
+        if (pt.valueEur > highEur) highEur = pt.valueEur;
+        if (pt.valueEur > peakEur) peakEur = pt.valueEur;
+        const dd = peakEur > 0 ? ((pt.valueEur - peakEur) / peakEur) * 100 : 0;
+        if (dd < maxDd) maxDd = dd;
+        const gainEur = pt.valueEur - firstVal;
+        const pct = firstVal > 0 ? (gainEur / firstVal) * 100 : 0;
+        return {
+          bucketKey: pt.bucketKey,
+          label: pt.label,
+          valueEur: pt.valueEur,
+          investedEur: firstVal,
+          gainEur: Number(gainEur.toFixed(2)),
+          pct: Number(pct.toFixed(2)),
+        };
+      });
+
+      const periodGainEur = lastVal - firstVal;
+      const periodGainPct = firstVal > 0 ? (periodGainEur / firstVal) * 100 : 0;
+
+      return {
+        points,
+        periodGainEur,
+        periodGainPct,
+        lowEur,
+        highEur,
+        maxDrawdownPct: maxDd,
+        startEur: firstVal,
+        clampedToStart: false,
+      };
+    }
+
+    // Simulación DCA mes a mes desde startDate hasta hoy
+    const contribDates = getMonthlyContributionDates(
+      dcaPlan.startDate,
+      todayKey,
+      dcaPlan.dayOfMonth,
+    );
+    const hasAlloc = positions.some((p) => (dcaPlan.allocations[p.id] ?? 0) > 0);
+    const allocMap = hasAlloc ? dcaPlan.allocations : computeDefaultAllocations(positions, quotes);
+
+    // Precalcular participaciones acumuladas por posición en cada bucket
+    const simPrices = new Map<string, number>(firstPriceByTicker);
+    const cumSimShares = new Map<string, number>();
+    for (const pos of positions) cumSimShares.set(pos.id, 0);
+
+    let contribIdx = 0;
+    const perBucketShares: Map<string, number>[] = [];
+    const perBucketContribCount: number[] = [];
 
     for (const bKey of sortedBuckets) {
       for (const [ticker, bMap] of perTickerBuckets.entries()) {
         const v = bMap.get(bKey);
-        if (v !== undefined) {
-          lastKnownPrice.set(ticker, v);
+        if (v !== undefined) simPrices.set(ticker, v);
+      }
+
+      while (contribIdx < contribDates.length && contribDates[contribIdx] <= bKey) {
+        for (const item of enriched) {
+          const pct = allocMap[item.pos.id] ?? 0;
+          const amountEur = (dcaPlan.monthlyAmountEur * pct) / 100;
+          const px = simPrices.get(item.pos.ticker) ?? item.unitPriceEur;
+          if (amountEur > 0 && px > 0) {
+            cumSimShares.set(
+              item.pos.id,
+              (cumSimShares.get(item.pos.id) ?? 0) + amountEur / px,
+            );
+          }
+        }
+        contribIdx += 1;
+      }
+
+      // Si hay alguna contribución pendiente al cierre del último bucket (p.ej. mercado aún sin vela de hoy)
+      if (bKey === sortedBuckets[sortedBuckets.length - 1]) {
+        while (contribIdx < contribDates.length) {
+          for (const item of enriched) {
+            const pct = allocMap[item.pos.id] ?? 0;
+            const amountEur = (dcaPlan.monthlyAmountEur * pct) / 100;
+            const px = simPrices.get(item.pos.ticker) ?? item.unitPriceEur;
+            if (amountEur > 0 && px > 0) {
+              cumSimShares.set(
+                item.pos.id,
+                (cumSimShares.get(item.pos.id) ?? 0) + amountEur / px,
+              );
+            }
+          }
+          contribIdx += 1;
         }
       }
 
-      let valueEur = 0;
-      for (const item of enriched) {
-        const unitEur =
-          lastKnownPrice.get(item.pos.ticker) ?? item.unitPriceEur;
-        valueEur += item.pos.shares * unitEur;
+      perBucketShares.push(new Map(cumSimShares));
+      perBucketContribCount.push(Math.max(1, contribIdx));
+    }
+
+    // Escalar participaciones simuladas de cada posición para cuadrar exactamente con las participaciones reales de hoy
+    const finalSim = perBucketShares[perBucketShares.length - 1];
+    const scaleByPosition = new Map<string, number>();
+    for (const item of enriched) {
+      const endSim = finalSim.get(item.pos.id) ?? 0;
+      scaleByPosition.set(item.pos.id, endSim > 0 ? item.pos.shares / endSim : 1);
+    }
+
+    const totalContribs = Math.max(1, contribDates.length);
+    const effectiveTotalInvested =
+      totalCost > 0 ? totalCost : totalContribs * dcaPlan.monthlyAmountEur;
+
+    const fullSeries: PortfolioCurvePoint[] = [];
+    const priceCursor = new Map<string, number>(firstPriceByTicker);
+
+    for (let i = 0; i < sortedBuckets.length; i += 1) {
+      const bKey = sortedBuckets[i];
+      for (const [ticker, bMap] of perTickerBuckets.entries()) {
+        const v = bMap.get(bKey);
+        if (v !== undefined) priceCursor.set(ticker, v);
       }
 
-      rawPoints.push({
+      const sharesAtBucket = perBucketShares[i];
+      let valueEur = 0;
+      for (const item of enriched) {
+        const simSh = sharesAtBucket.get(item.pos.id) ?? 0;
+        const scale = scaleByPosition.get(item.pos.id) ?? 1;
+        const realSharesAtBucket = simSh * scale;
+        const unitEur =
+          i === sortedBuckets.length - 1
+            ? item.unitPriceEur
+            : (priceCursor.get(item.pos.ticker) ?? item.unitPriceEur);
+        valueEur += realSharesAtBucket * unitEur;
+      }
+
+      const k = perBucketContribCount[i];
+      const investedEur = (k / totalContribs) * effectiveTotalInvested;
+      const gainEur = valueEur - investedEur;
+      const pct = investedEur > 0 ? (gainEur / investedEur) * 100 : 0;
+
+      fullSeries.push({
         bucketKey: bKey,
         label: bucketLabels.get(bKey) ?? bKey,
         valueEur: Number(valueEur.toFixed(2)),
+        investedEur: Number(investedEur.toFixed(2)),
+        gainEur: Number(gainEur.toFixed(2)),
+        pct: Number(pct.toFixed(2)),
       });
     }
 
-    const firstVal = rawPoints[0].valueEur;
-    const lastVal = rawPoints[rawPoints.length - 1].valueEur;
-    let lowEur = firstVal;
-    let highEur = firstVal;
-    let peakEur = firstVal;
+    const windowStart = resolveWindowStart(range, dcaPlan.startDate, todayKey);
+    const visiblePoints = fullSeries.filter((p) => p.bucketKey >= windowStart);
+    const points = visiblePoints.length >= 2 ? visiblePoints : fullSeries;
+
+    const firstPt = points[0];
+    const lastPt = points[points.length - 1];
+    let lowEur = firstPt.valueEur;
+    let highEur = firstPt.valueEur;
+    let peakVal = firstPt.valueEur;
     let maxDd = 0;
 
-    const points: PortfolioCurvePoint[] = rawPoints.map((pt) => {
+    for (const pt of points) {
       if (pt.valueEur < lowEur) lowEur = pt.valueEur;
       if (pt.valueEur > highEur) highEur = pt.valueEur;
-      if (pt.valueEur > peakEur) peakEur = pt.valueEur;
-      const dd = peakEur > 0 ? ((pt.valueEur - peakEur) / peakEur) * 100 : 0;
+      if (pt.valueEur > peakVal) peakVal = pt.valueEur;
+      const dd = peakVal > 0 ? ((pt.valueEur - peakVal) / peakVal) * 100 : 0;
       if (dd < maxDd) maxDd = dd;
+    }
 
-      const pct = firstVal > 0 ? ((pt.valueEur - firstVal) / firstVal) * 100 : 0;
-      return {
-        bucketKey: pt.bucketKey,
-        label: pt.label,
-        valueEur: pt.valueEur,
-        pct: Number(pct.toFixed(2)),
-      };
-    });
+    const isFullSinceStart = windowStart <= dcaPlan.startDate;
+    const periodGainEur = isFullSinceStart
+      ? lastPt.valueEur - lastPt.investedEur
+      : lastPt.valueEur - firstPt.valueEur - (lastPt.investedEur - firstPt.investedEur);
+    const baseInvested = isFullSinceStart ? lastPt.investedEur : firstPt.valueEur;
+    const periodGainPct = baseInvested > 0 ? (periodGainEur / baseInvested) * 100 : 0;
 
-    const periodChangeEur = lastVal - firstVal;
-    const periodChangePct = firstVal > 0 ? (periodChangeEur / firstVal) * 100 : 0;
+    const clampedToStart =
+      (range === "1A" || range === "3A" || range === "MAX") && windowStart === dcaPlan.startDate;
 
     return {
       points,
-      periodChangeEur,
-      periodChangePct,
+      periodGainEur,
+      periodGainPct,
       lowEur,
       highEur,
       maxDrawdownPct: maxDd,
-      startEur: firstVal,
+      startEur: firstPt.valueEur,
+      clampedToStart,
     };
-  }, [chartState, uniqueTickers, range, enriched]);
+  }, [
+    chartState,
+    uniqueTickers,
+    range,
+    fetchRange,
+    dcaPlan,
+    todayKey,
+    enriched,
+    positions,
+    quotes,
+    totalCost,
+  ]);
 
-  const periodPositive = portfolioCurve.periodChangeEur >= 0;
+  const periodPositive = portfolioCurve.periodGainEur >= 0;
   const strokeColor = periodPositive ? "#30D158" : "#FF453A";
 
   return (
@@ -267,15 +524,54 @@ export function PortfolioSection({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onAdd}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-surface hover:bg-elevated border border-white/[0.08] px-3 py-1.5 text-[12px] font-medium text-label transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5 text-accent" />
-          <span>Añadir posición</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {positions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setDcaModalOpen(true)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors",
+                dcaDueNow
+                  ? "bg-accent/15 hover:bg-accent/22 border-accent/40 text-accent"
+                  : "bg-surface hover:bg-elevated border-white/[0.08] text-label",
+              )}
+            >
+              <Repeat className="w-3.5 h-3.5 text-accent" />
+              <span>Compra periódica ({dcaPlan.monthlyAmountEur} €)</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onAdd}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-surface hover:bg-elevated border border-white/[0.08] px-3 py-1.5 text-[12px] font-medium text-label transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5 text-accent" />
+            <span>Añadir posición</span>
+          </button>
+        </div>
       </div>
+
+      {/* Aviso discreto cuando toca compra mensual DCA */}
+      {dcaDueNow && (
+        <div className="rounded-xl bg-accent/[0.08] border border-accent/25 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+          <div className="flex items-center gap-2 text-label">
+            <CalendarClock className="w-4 h-4 text-accent shrink-0" />
+            <span>
+              Toca tu compra mensual automática de{" "}
+              <strong>{privacy ? "••• €" : formatEur(dcaPlan.monthlyAmountEur)}</strong> (día{" "}
+              {dcaPlan.dayOfMonth}).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDcaModalOpen(true)}
+            className="rounded-lg bg-accent hover:bg-accent-hover px-3 py-1 text-[12px] font-semibold text-white transition-colors"
+          >
+            Ejecutar compra ahora
+          </button>
+        </div>
+      )}
 
       {positions.length === 0 ? (
         <div className="rounded-xl bg-surface border border-white/[0.08] p-8 text-center space-y-2">
@@ -291,7 +587,7 @@ export function PortfolioSection({
         </div>
       ) : (
         <>
-          {/* Gráfico único agregado de evolución de toda la cartera */}
+          {/* Gráfico único agregado de evolución de toda la cartera con aportaciones mensuales DCA */}
           <div className="rounded-xl bg-surface border border-white/[0.08] p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="space-y-1 min-w-0">
@@ -302,6 +598,11 @@ export function PortfolioSection({
                   <span className="text-[11px] font-mono text-label-3">
                     · {positions.length} {positions.length === 1 ? "activo" : "activos"}
                   </span>
+                  {portfolioCurve.clampedToStart && (
+                    <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-mono text-label-2">
+                      Desde {formatStartMonthBadge(dcaPlan.startDate)}
+                    </span>
+                  )}
                   {isFetchingChart && (
                     <LoaderCircle className="w-3.5 h-3.5 animate-spin text-label-3" />
                   )}
@@ -318,9 +619,10 @@ export function PortfolioSection({
                         periodPositive ? "text-sys-green" : "text-sys-red",
                       )}
                     >
-                      <Money value={portfolioCurve.periodChangeEur} hidden={privacy} signed />{" "}
+                      <Money value={portfolioCurve.periodGainEur} hidden={privacy} signed />{" "}
                       <span>
-                        ({range} {formatPct(portfolioCurve.periodChangePct, { signed: true })})
+                        ({range === "MAX" ? "Máx" : range}{" "}
+                        {formatPct(portfolioCurve.periodGainPct, { signed: true })})
                       </span>
                     </span>
                   )}
@@ -336,19 +638,19 @@ export function PortfolioSection({
                   >
                     {PORTFOLIO_RANGES.map((r) => (
                       <button
-                        key={r}
+                        key={r.id}
                         type="button"
                         role="tab"
-                        aria-selected={range === r}
-                        onClick={() => setRange(r)}
+                        aria-selected={range === r.id}
+                        onClick={() => setRange(r.id)}
                         className={cn(
                           "rounded-md px-2 py-1 text-[11px] font-mono transition-colors",
-                          range === r
+                          range === r.id
                             ? "bg-elevated-2 text-label"
                             : "text-label-3 hover:text-label-2",
                         )}
                       >
-                        {r}
+                        {r.label}
                       </button>
                     ))}
                   </div>
@@ -382,7 +684,7 @@ export function PortfolioSection({
                   {isFetchingChart && portfolioCurve.points.length < 2 ? (
                     <div className="h-full flex items-center justify-center gap-2 text-[12.5px] text-label-2">
                       <LoaderCircle className="w-4 h-4 animate-spin text-accent" />
-                      <span>Calculando evolución conjunta de tu cartera…</span>
+                      <span>Calculando evolución con aportaciones mensuales…</span>
                     </div>
                   ) : portfolioCurve.points.length < 2 ? (
                     <div className="h-full flex items-center justify-center text-[12.5px] text-label-3">
@@ -400,11 +702,13 @@ export function PortfolioSection({
                             <stop offset="100%" stopColor={strokeColor} stopOpacity={0.0} />
                           </linearGradient>
                         </defs>
-                        <ReferenceLine
-                          y={privacy ? 0 : (portfolioCurve.startEur ?? undefined)}
-                          stroke="rgba(255,255,255,0.12)"
-                          strokeDasharray="3 3"
-                        />
+                        {(range === "1D" || range === "1S") && (
+                          <ReferenceLine
+                            y={privacy ? 0 : (portfolioCurve.startEur ?? undefined)}
+                            stroke="rgba(255,255,255,0.12)"
+                            strokeDasharray="3 3"
+                          />
+                        )}
                         <XAxis
                           dataKey="label"
                           minTickGap={36}
@@ -426,14 +730,20 @@ export function PortfolioSection({
                           tick={{ fill: "rgba(235,235,245,0.45)", fontSize: 11 }}
                         />
                         <Tooltip
-                          formatter={(_val, _name, item) => {
+                          formatter={(_val, name, item) => {
                             const pt = item?.payload as PortfolioCurvePoint | undefined;
-                            if (!pt) return ["—", "Cartera"];
+                            if (!pt) return ["—", String(name)];
+                            if (name === "investedEur") {
+                              return [
+                                privacy ? "•••• €" : formatEur(pt.investedEur),
+                                "Capital aportado",
+                              ];
+                            }
                             const valText = privacy ? "•••• €" : formatEur(pt.valueEur);
-                            return [
-                              `${valText} (${formatPct(pt.pct, { signed: true })})`,
-                              "Cartera",
-                            ];
+                            const gainText = privacy
+                              ? formatPct(pt.pct, { signed: true })
+                              : `${pt.gainEur >= 0 ? "+" : ""}${formatEur(pt.gainEur)} (${formatPct(pt.pct, { signed: true })})`;
+                            return [`${valText} · ${gainText}`, "Valor cartera"];
                           }}
                           contentStyle={{
                             backgroundColor: "#1C1C1E",
@@ -444,9 +754,23 @@ export function PortfolioSection({
                           }}
                           labelStyle={{ color: "rgba(235,235,245,0.6)", marginBottom: "2px" }}
                         />
+                        {!privacy && range !== "1D" && range !== "1S" && (
+                          <Area
+                            type="stepAfter"
+                            dataKey="investedEur"
+                            name="investedEur"
+                            stroke="rgba(235,235,245,0.38)"
+                            strokeWidth={1.3}
+                            strokeDasharray="4 4"
+                            fill="none"
+                            fillOpacity={0}
+                            isAnimationActive={false}
+                          />
+                        )}
                         <Area
                           type="monotone"
                           dataKey={privacy ? "pct" : "valueEur"}
+                          name="valueEur"
                           stroke={strokeColor}
                           strokeWidth={1.9}
                           fill={`url(#${gradId})`}
@@ -458,41 +782,56 @@ export function PortfolioSection({
                 </div>
 
                 {portfolioCurve.points.length >= 2 && (
-                  <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/[0.06] text-[12px]">
-                    <div>
-                      <div className="text-label-3">Rango periodo ({range})</div>
-                      <div className="font-mono tabular-nums text-label mt-0.5">
-                        {portfolioCurve.lowEur !== null && portfolioCurve.highEur !== null ? (
-                          <>
-                            <Money value={portfolioCurve.lowEur} hidden={privacy} /> –{" "}
-                            <Money value={portfolioCurve.highEur} hidden={privacy} />
-                          </>
-                        ) : (
-                          "—"
-                        )}
+                  <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-white/[0.06] text-[12px]">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 flex-1">
+                      <div>
+                        <div className="text-label-3">
+                          Rango ({range === "MAX" ? "Máx" : range})
+                        </div>
+                        <div className="font-mono tabular-nums text-label mt-0.5">
+                          {portfolioCurve.lowEur !== null && portfolioCurve.highEur !== null ? (
+                            <>
+                              <Money value={portfolioCurve.lowEur} hidden={privacy} /> –{" "}
+                              <Money value={portfolioCurve.highEur} hidden={privacy} />
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-label-3">Aportado aprox.</div>
+                        <div className="font-mono tabular-nums text-label mt-0.5">
+                          <Money value={totalCost} hidden={privacy} />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-label-3">Drawdown periodo</div>
+                        <div className="font-mono tabular-nums text-label mt-0.5">
+                          {portfolioCurve.maxDrawdownPct !== null
+                            ? formatPct(portfolioCurve.maxDrawdownPct)
+                            : "—"}
+                        </div>
                       </div>
                     </div>
 
-                    <div>
-                      <div className="text-label-3">Drawdown periodo</div>
-                      <div className="font-mono tabular-nums text-label mt-0.5">
-                        {portfolioCurve.maxDrawdownPct !== null
-                          ? formatPct(portfolioCurve.maxDrawdownPct)
-                          : "—"}
+                    {!privacy && range !== "1D" && range !== "1S" && (
+                      <div className="flex items-center gap-3 text-[11px] font-mono text-label-3 shrink-0">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="w-3 h-0.5 rounded"
+                            style={{ backgroundColor: strokeColor }}
+                          />
+                          <span>Valor</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-3 border-t border-dashed border-white/45" />
+                          <span>Aportado ({dcaPlan.monthlyAmountEur} €/mes)</span>
+                        </span>
                       </div>
-                    </div>
-
-                    <div>
-                      <div className="text-label-3">Variación {range}</div>
-                      <div
-                        className={cn(
-                          "font-mono tabular-nums mt-0.5",
-                          periodPositive ? "text-sys-green" : "text-sys-red",
-                        )}
-                      >
-                        {formatPct(portfolioCurve.periodChangePct, { signed: true })}
-                      </div>
-                    </div>
+                    )}
                   </div>
                 )}
               </>
@@ -684,6 +1023,18 @@ export function PortfolioSection({
           </div>
         </>
       )}
+
+      <DcaModal
+        open={dcaModalOpen}
+        positions={positions}
+        quotes={quotes}
+        accounts={accounts}
+        plan={dcaPlan}
+        privacy={privacy}
+        onClose={() => setDcaModalOpen(false)}
+        onSavePlan={saveDcaPlan}
+        onExecuteBuy={onExecuteDcaBuy}
+      />
     </section>
   );
 }

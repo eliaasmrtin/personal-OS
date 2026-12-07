@@ -35,9 +35,10 @@ import type {
   Transaction,
   TransactionInput,
 } from "@/lib/types";
-import { cn, downloadText } from "@/lib/utils";
+import { cn, downloadText, getLocalDateKey } from "@/lib/utils";
 import { AssetExplorer } from "./AssetExplorer";
 import { CashflowSection } from "./CashflowSection";
+import { type DcaBuyPayload } from "./DcaModal";
 import { FinanceAIPanel, type FinanceActionResult } from "./FinanceAIPanel";
 import { MacroRadar } from "./MacroRadar";
 import { NetWorthHeader } from "./NetWorthHeader";
@@ -236,6 +237,36 @@ export function FinanceWorkspace() {
       const next = [...positions, created];
       setPositions(next);
       void refreshQuotes(next.map((p) => p.ticker));
+    }
+  }
+
+  async function handleExecuteDcaBuy(payload: DcaBuyPayload) {
+    if (!repo) return;
+    const updatedPositions: PortfolioPosition[] = [];
+    for (const u of payload.updates) {
+      const updated = await repo.updatePosition(u.positionId, {
+        shares: u.shares,
+        avgBuyPriceEur: u.avgBuyPriceEur,
+      });
+      updatedPositions.push(updated);
+    }
+    const updatedMap = new Map(updatedPositions.map((p) => [p.id, p]));
+    const nextPositions = positions.map((p) => updatedMap.get(p.id) ?? p);
+    setPositions(nextPositions);
+    void refreshQuotes(nextPositions.map((p) => p.ticker));
+
+    if (payload.recordTransaction && payload.totalEur > 0) {
+      await handleCreateTransaction(
+        {
+          accountId: payload.accountId,
+          type: "expense",
+          amount: payload.totalEur,
+          category: "Inversión",
+          date: getLocalDateKey(),
+          note: payload.note,
+        },
+        Boolean(payload.accountId),
+      );
     }
   }
 
@@ -728,11 +759,13 @@ export function FinanceWorkspace() {
             <PortfolioSection
               positions={positions}
               quotes={quotes}
+              accounts={accounts}
               privacy={privacy}
               onInspectSymbol={inspectAsset}
               onAdd={() => setPositionModal({ open: true, editing: null, prefill: null })}
               onEdit={(pos) => setPositionModal({ open: true, editing: pos, prefill: null })}
               onDelete={(pos) => setConfirmDelete({ kind: "position", item: pos })}
+              onExecuteDcaBuy={handleExecuteDcaBuy}
             />
 
             <CashflowSection
