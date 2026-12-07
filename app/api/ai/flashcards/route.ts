@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import {
+  AIRateLimitError,
+  checkAndConsumeAIQuota,
   getAIProvider,
   sanitizeAIErrorMessage,
   type AIAttachment,
@@ -210,6 +212,21 @@ export async function POST(req: Request) {
   let thinkingLevel = body.thinkingLevel;
 
   try {
+    checkAndConsumeAIQuota();
+  } catch (err) {
+    if (err instanceof AIRateLimitError) {
+      return NextResponse.json(
+        { error: err.message },
+        {
+          status: 429,
+          headers: err.retryAfterSeconds ? { "Retry-After": String(err.retryAfterSeconds) } : undefined,
+        },
+      );
+    }
+    throw err;
+  }
+
+  try {
     for await (const ev of provider.streamEvents({
       system: systemParts.join("\n\n"),
       messages,
@@ -217,6 +234,8 @@ export async function POST(req: Request) {
       reasoning: body.reasoning ?? (body.thinkingLevel === "low" ? "fast" : "deep"),
       modelId: body.modelId,
       thinkingLevel: body.thinkingLevel,
+      maxOutputTokens: 8192,
+      quotaChecked: true,
       responseSchema: RESPONSE_SCHEMA,
       signal: req.signal,
     })) {

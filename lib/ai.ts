@@ -31,6 +31,7 @@ import type {
   AISource,
   AIStreamEvent,
   AIThinkingLevel,
+  AIUsageStatus,
   ClientAIAction,
 } from "./types";
 
@@ -75,6 +76,8 @@ export interface AIChatRequest {
   reasoning?: AIReasoningMode;
   modelId?: string;
   thinkingLevel?: AIThinkingLevel;
+  maxOutputTokens?: number;
+  quotaChecked?: boolean;
   enableCodeExecution?: boolean;
   responseSchema?: Record<string, unknown>;
   tools?: AIToolDefinition[];
@@ -128,6 +131,123 @@ export class AIConfigError extends Error {
     super(message);
     this.name = "AIConfigError";
   }
+}
+
+export class AIRateLimitError extends Error {
+  readonly status = 429;
+  readonly kind: "daily" | "minute";
+  readonly retryAfterSeconds?: number;
+
+  constructor(message: string, kind: "daily" | "minute", retryAfterSeconds?: number) {
+    super(message);
+    this.name = "AIRateLimitError";
+    this.kind = kind;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+interface AIUsageState {
+  dateKey: string;
+  todayCount: number;
+  minuteTimestamps: number[];
+}
+
+const DEFAULT_DAILY_MAX_REQUESTS = 80;
+const DEFAULT_RATE_LIMIT_PER_MIN = 12;
+const DEFAULT_FAST_MAX_OUTPUT_TOKENS = 4096;
+const DEFAULT_DEEP_MAX_OUTPUT_TOKENS = 8192;
+
+function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function getAILimitsConfig(): { dailyMax: number; minuteMax: number } {
+  return {
+    dailyMax: parsePositiveIntEnv(process.env.AI_DAILY_MAX_REQUESTS, DEFAULT_DAILY_MAX_REQUESTS),
+    minuteMax: parsePositiveIntEnv(process.env.AI_RATE_LIMIT_PER_MIN, DEFAULT_RATE_LIMIT_PER_MIN),
+  };
+}
+
+function currentUtcDateKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+const usageGlobalStore = globalThis as typeof globalThis & {
+  __posAIUsageState?: AIUsageState;
+};
+
+function getPrunedUsageState(nowMs = Date.now()): AIUsageState {
+  const dateKey = currentUtcDateKey(nowMs);
+  const cutoff = nowMs - 60_000;
+  let state = usageGlobalStore.__posAIUsageState;
+  if (!state) {
+    state = { dateKey, todayCount: 0, minuteTimestamps: [] };
+    usageGlobalStore.__posAIUsageState = state;
+  }
+  if (state.dateKey !== dateKey) {
+    state.dateKey = dateKey;
+    state.todayCount = 0;
+  }
+  state.minuteTimestamps = state.minuteTimestamps.filter((ts) => ts > cutoff);
+  return state;
+}
+
+export function getAIUsageStatus(): AIUsageStatus {
+  const { dailyMax, minuteMax } = getAILimitsConfig();
+  const state = getPrunedUsageState();
+  return {
+    todayCount: state.todayCount,
+    dailyMax,
+    minuteCount: state.minuteTimestamps.length,
+    minuteMax,
+    dateKey: state.dateKey,
+  };
+}
+
+export function checkAndConsumeAIQuota(): AIUsageStatus {
+  const nowMs = Date.now();
+  const { dailyMax, minuteMax } = getAILimitsConfig();
+  const state = getPrunedUsageState(nowMs);
+
+  if (state.minuteTimestamps.length >= minuteMax) {
+    const oldest = state.minuteTimestamps[0] ?? nowMs;
+    const waitSec = Math.max(1, Math.ceil((oldest + 60_000 - nowMs) / 1000));
+    throw new AIRateLimitError(
+      `Protección anti-bucles activada: máximo ${minuteMax} peticiones por minuto. Espera ${waitSec} s antes de reintentar.`,
+      "minute",
+      waitSec,
+    );
+  }
+
+  if (state.todayCount >= dailyMax) {
+    throw new AIRateLimitError(
+      `Límite diario de seguridad alcanzado (${state.todayCount}/${dailyMax} peticiones hoy). Puedes ampliarlo con AI_DAILY_MAX_REQUESTS en tu entorno.`,
+      "daily",
+    );
+  }
+
+  state.minuteTimestamps.push(nowMs);
+  state.todayCount += 1;
+
+  return {
+    todayCount: state.todayCount,
+    dailyMax,
+    minuteCount: state.minuteTimestamps.length,
+    minuteMax,
+    dateKey: state.dateKey,
+  };
+}
+
+export function resolveDefaultMaxOutputTokens(req: AIChatRequest): number {
+  if (typeof req.maxOutputTokens === "number" && Number.isFinite(req.maxOutputTokens)) {
+    return Math.min(16_384, Math.max(256, Math.round(req.maxOutputTokens)));
+  }
+  if (req.reasoning === "deep" || req.thinkingLevel === "high") {
+    return DEFAULT_DEEP_MAX_OUTPUT_TOKENS;
+  }
+  return DEFAULT_FAST_MAX_OUTPUT_TOKENS;
 }
 
 type ProviderFactory = () => AIProvider;
@@ -453,6 +573,10 @@ class MultiAIProvider implements AIProvider {
   }
 
   async *streamEvents(req: AIChatRequest): AsyncIterable<AIStreamEvent> {
+    if (!req.quotaChecked) {
+      checkAndConsumeAIQuota();
+    }
+    const maxOutputTokens = resolveDefaultMaxOutputTokens(req);
     const hasBinaryAttachment = Boolean(req.attachments && req.attachments.length > 0);
     const requestedProviderId = resolveProviderFromModelId(req.modelId);
     const chain = this.getConfiguredChain(hasBinaryAttachment, requestedProviderId);
@@ -482,8 +606,8 @@ class MultiAIProvider implements AIProvider {
 
       const isFallbackProvider = i > 0 || Boolean(requestedNotConfiguredNotice);
       const providerReq: AIChatRequest = isFallbackProvider
-        ? { ...req, modelId: undefined }
-        : req;
+        ? { ...req, modelId: undefined, maxOutputTokens, quotaChecked: true }
+        : { ...req, maxOutputTokens, quotaChecked: true };
 
       let emittedText = false;
       let providerEmittedMeta = false;

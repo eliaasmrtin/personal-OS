@@ -81,11 +81,18 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
   const [loadingMessages, setLoadingMessages] = useState(false);
 
   const repoRef = useRef<Repository | null>(propRepo ?? null);
+  const activeConvIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (propRepo) {
       repoRef.current = propRepo;
     }
   }, [propRepo]);
+
+  const setActiveConvIdSynced = useCallback((id: string | null) => {
+    activeConvIdRef.current = id;
+    setActiveConversationId(id);
+  }, []);
 
   const ensureRepo = useCallback(async (): Promise<Repository> => {
     if (propRepo) {
@@ -99,17 +106,31 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
     return r;
   }, [propRepo]);
 
+  const fallbackToLocalRepo = useCallback((err: unknown): Repository => {
+    console.warn("[usePersistentChat] Fallo en repositorio remoto; usando IndexedDB local:", err);
+    const local = new LocalRepository();
+    repoRef.current = local;
+    setResolvedRepo(local);
+    return local;
+  }, []);
+
   const refreshConversations = useCallback(async () => {
     try {
       const r = await ensureRepo();
       const list = await r.listConversations(module, 40);
       setConversations(list);
-    } catch {
-      // ignore transient errors
+    } catch (err) {
+      try {
+        const local = fallbackToLocalRepo(err);
+        const list = await local.listConversations(module, 40);
+        setConversations(list);
+      } catch {
+        // ignore
+      }
     } finally {
       setLoadingHistory(false);
     }
-  }, [ensureRepo, module]);
+  }, [ensureRepo, fallbackToLocalRepo, module]);
 
   useEffect(() => {
     let active = true;
@@ -120,13 +141,32 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
         setResolvedRepo(r);
         const list = await r.listConversations(module, 40);
         if (active) setConversations(list);
-      } catch {
-        // ignore
+      } catch (err) {
+        try {
+          const local = fallbackToLocalRepo(err);
+          const list = await local.listConversations(module, 40);
+          if (active) setConversations(list);
+        } catch {
+          // ignore
+        }
       } finally {
         if (active) setLoadingHistory(false);
       }
     }
     void init();
+
+    const sb = !propRepo && isSupabaseConfigured() ? getSupabase() : null;
+    const authSub = sb?.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      void (async () => {
+        const nextRepo = session ? await getRepository() : new LocalRepository();
+        if (!active) return;
+        repoRef.current = nextRepo;
+        setResolvedRepo(nextRepo);
+        const list = await nextRepo.listConversations(module, 40).catch(() => [] as AIConversation[]);
+        if (active) setConversations(list);
+      })();
+    });
 
     const onUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent<{ module?: AIConversationModule }>).detail;
@@ -137,9 +177,10 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
     window.addEventListener(AI_CONVERSATIONS_UPDATED_EVENT, onUpdated);
     return () => {
       active = false;
+      authSub?.data.subscription.unsubscribe();
       window.removeEventListener(AI_CONVERSATIONS_UPDATED_EVENT, onUpdated);
     };
-  }, [ensureRepo, module, refreshConversations]);
+  }, [ensureRepo, fallbackToLocalRepo, module, propRepo, refreshConversations]);
 
   const activeConversation =
     conversations.find((c) => c.id === activeConversationId) ?? null;
@@ -150,18 +191,18 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
       try {
         const r = await ensureRepo();
         const records = await r.listMessages(id);
-        setActiveConversationId(id);
+        setActiveConvIdSynced(id);
         return mapRecordsToChatMessages(records);
       } finally {
         setLoadingMessages(false);
       }
     },
-    [ensureRepo],
+    [ensureRepo, setActiveConvIdSynced],
   );
 
   const startNewChat = useCallback(() => {
-    setActiveConversationId(null);
-  }, []);
+    setActiveConvIdSynced(null);
+  }, [setActiveConvIdSynced]);
 
   const renameConversation = useCallback(
     async (id: string, title: string) => {
@@ -182,10 +223,12 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
       const r = await ensureRepo();
       await r.deleteConversation(id);
       setConversations((prev) => prev.filter((c) => c.id !== id));
-      setActiveConversationId((curr) => (curr === id ? null : curr));
+      if (activeConvIdRef.current === id) {
+        setActiveConvIdSynced(null);
+      }
       dispatchConversationsUpdated(module);
     },
-    [ensureRepo, module],
+    [ensureRepo, module, setActiveConvIdSynced],
   );
 
   const persistTurnStart = useCallback(
@@ -195,34 +238,46 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
       attachments?: ChatAttachmentMeta[];
       modelId?: string | null;
     }): Promise<string> => {
-      const r = await ensureRepo();
-      let convId = opts.conversationId ?? activeConversationId;
-      if (!convId) {
-        const title = generateConversationTitle(opts.text, opts.attachments);
-        const created = await r.createConversation({
-          module,
-          contextId: contextId ?? null,
-          title,
-          modelId: opts.modelId ?? null,
+      const runWithRepo = async (r: Repository): Promise<string> => {
+        let convId = opts.conversationId ?? activeConvIdRef.current;
+        if (!convId) {
+          const title = generateConversationTitle(opts.text, opts.attachments);
+          const created = await r.createConversation({
+            module,
+            contextId: contextId ?? null,
+            title,
+            modelId: opts.modelId ?? null,
+          });
+          convId = created.id;
+          setActiveConvIdSynced(convId);
+          setConversations((prev) => [created, ...prev]);
+        }
+
+        await r.addMessage({
+          conversationId: convId,
+          role: "user",
+          content: opts.text,
+          attachments: opts.attachments ?? [],
+          modelUsed: opts.modelId ?? null,
         });
-        convId = created.id;
-        setActiveConversationId(convId);
-        setConversations((prev) => [created, ...prev]);
+
+        await refreshConversations();
+        dispatchConversationsUpdated(module);
+        return convId;
+      };
+
+      const r = await ensureRepo();
+      try {
+        return await runWithRepo(r);
+      } catch (err) {
+        if (r.kind === "supabase" && !propRepo) {
+          const local = fallbackToLocalRepo(err);
+          return runWithRepo(local);
+        }
+        throw err;
       }
-
-      await r.addMessage({
-        conversationId: convId,
-        role: "user",
-        content: opts.text,
-        attachments: opts.attachments ?? [],
-        modelUsed: opts.modelId ?? null,
-      });
-
-      await refreshConversations();
-      dispatchConversationsUpdated(module);
-      return convId;
     },
-    [activeConversationId, contextId, ensureRepo, module, refreshConversations],
+    [contextId, ensureRepo, fallbackToLocalRepo, module, propRepo, refreshConversations, setActiveConvIdSynced],
   );
 
   const persistAssistantReply = useCallback(
@@ -232,16 +287,30 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
       modelUsed?: string | null;
     }) => {
       const r = await ensureRepo();
-      await r.addMessage({
-        conversationId: opts.conversationId,
-        role: "assistant",
-        content: opts.content,
-        modelUsed: opts.modelUsed ?? null,
-      });
+      try {
+        await r.addMessage({
+          conversationId: opts.conversationId,
+          role: "assistant",
+          content: opts.content,
+          modelUsed: opts.modelUsed ?? null,
+        });
+      } catch (err) {
+        if (r.kind === "supabase" && !propRepo) {
+          const local = fallbackToLocalRepo(err);
+          await local.addMessage({
+            conversationId: opts.conversationId,
+            role: "assistant",
+            content: opts.content,
+            modelUsed: opts.modelUsed ?? null,
+          });
+        } else {
+          throw err;
+        }
+      }
       await refreshConversations();
       dispatchConversationsUpdated(module);
     },
-    [ensureRepo, module, refreshConversations],
+    [ensureRepo, fallbackToLocalRepo, module, propRepo, refreshConversations],
   );
 
   return {
@@ -252,7 +321,7 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
     activeConversation,
     loadingHistory,
     loadingMessages,
-    setActiveConversationId,
+    setActiveConversationId: setActiveConvIdSynced,
     refreshConversations,
     selectConversation,
     startNewChat,

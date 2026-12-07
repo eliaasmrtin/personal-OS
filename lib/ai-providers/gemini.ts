@@ -199,9 +199,14 @@ export class GeminiProvider implements AIProvider {
     req: AIChatRequest,
   ): AsyncIterable<AIStreamEvent> {
     const hasTools = Boolean(req.tools?.length) || Boolean(req.enableCodeExecution);
-    const generationConfig = supportsGeminiThinking(targetModel)
-      ? { thinking_level: thinkingLevel }
-      : undefined;
+    const rawGenConfig: { thinking_level?: AIThinkingLevel; max_output_tokens?: number } = {};
+    if (supportsGeminiThinking(targetModel)) {
+      rawGenConfig.thinking_level = thinkingLevel;
+    }
+    if (typeof req.maxOutputTokens === "number") {
+      rawGenConfig.max_output_tokens = req.maxOutputTokens;
+    }
+    const generationConfig = Object.keys(rawGenConfig).length > 0 ? rawGenConfig : undefined;
 
     if (req.reasoning === "deep" || thinkingLevel === "high") {
       yield { type: "status", label: `Razonando con ${targetModel}…` };

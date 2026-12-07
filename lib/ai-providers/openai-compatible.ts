@@ -157,11 +157,13 @@ export class OpenAICompatibleProvider implements AIProvider {
   private async *streamDirect(
     messages: OpenAIMessage[],
     signal?: AbortSignal,
+    maxTokens?: number,
   ): AsyncIterable<AIStreamEvent> {
     const res = await this.postJson(
       {
         model: this.model,
         messages,
+        ...(typeof maxTokens === "number" ? { max_tokens: maxTokens } : {}),
         stream: true,
       },
       signal,
@@ -224,6 +226,7 @@ export class OpenAICompatibleProvider implements AIProvider {
           {
             model: this.model,
             messages,
+            ...(typeof req.maxOutputTokens === "number" ? { max_tokens: req.maxOutputTokens } : {}),
             response_format: { type: "json_object" },
             stream: false,
           },
@@ -235,6 +238,7 @@ export class OpenAICompatibleProvider implements AIProvider {
             {
               model: this.model,
               messages,
+              ...(typeof req.maxOutputTokens === "number" ? { max_tokens: req.maxOutputTokens } : {}),
               stream: false,
             },
             req.signal,
@@ -254,7 +258,7 @@ export class OpenAICompatibleProvider implements AIProvider {
 
     // 2. Chat directo en streaming
     if (!hasTools) {
-      yield* this.streamDirect(messages, req.signal);
+      yield* this.streamDirect(messages, req.signal, req.maxOutputTokens);
       return;
     }
 
@@ -283,6 +287,7 @@ export class OpenAICompatibleProvider implements AIProvider {
             model: this.model,
             messages: history,
             tools: openAITools,
+            ...(typeof req.maxOutputTokens === "number" ? { max_tokens: req.maxOutputTokens } : {}),
             stream: false,
           },
           req.signal,
@@ -294,7 +299,7 @@ export class OpenAICompatibleProvider implements AIProvider {
           err instanceof ProviderHttpError &&
           (err.status === 400 || err.status === 404 || err.status === 422)
         ) {
-          yield* this.streamDirect(messages, req.signal);
+          yield* this.streamDirect(messages, req.signal, req.maxOutputTokens);
           return;
         }
         throw err;
@@ -361,7 +366,7 @@ export class OpenAICompatibleProvider implements AIProvider {
     }
 
     if (!emittedFinalText && !req.signal?.aborted) {
-      yield* this.streamDirect(history, req.signal);
+      yield* this.streamDirect(history, req.signal, req.maxOutputTokens);
     }
   }
 

@@ -9,6 +9,7 @@ import {
   LogOut,
   RefreshCw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
@@ -118,6 +119,7 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
     const onLastUsed = (e: Event) => {
       const detail = (e as CustomEvent<AILastUsedInfo>).detail;
       if (detail) setClientLastUsed(detail);
+      void fetchStatus();
     };
     const onMemoryUpdated = () => {
       void fetchMemoryCount();
@@ -287,6 +289,47 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
               <ArrowRight className="w-3 h-3" />
             </button>
           </div>
+
+          {/* Protección de costes y anti-bucles (Capa 4) */}
+          {aiStatus.usage && (
+            <div className="rounded-xl bg-surface border border-white/[0.07] px-3.5 py-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-label">
+                  <ShieldCheck className="w-3.5 h-3.5 text-accent shrink-0" />
+                  <span>Protección de costes</span>
+                </span>
+                <span className="text-[11.5px] font-mono tabular-nums text-label-2">
+                  Hoy: {aiStatus.usage.todayCount} / {aiStatus.usage.dailyMax} peticiones
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  className={cn(
+                    "h-full rounded-full transition-all",
+                    aiStatus.usage.todayCount >= aiStatus.usage.dailyMax
+                      ? "bg-sys-red"
+                      : aiStatus.usage.todayCount >= aiStatus.usage.dailyMax * 0.8
+                        ? "bg-sys-orange"
+                        : "bg-accent",
+                  )}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (aiStatus.usage.todayCount / Math.max(1, aiStatus.usage.dailyMax)) * 100,
+                      ),
+                    )}%`,
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[10.5px] text-label-3">
+                <span>Anti-bucles: máx. {aiStatus.usage.minuteMax}/min</span>
+                <span className="font-mono tabular-nums">
+                  Minuto actual: {aiStatus.usage.minuteCount} / {aiStatus.usage.minuteMax}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Último proveedor que respondió */}
           <div className="rounded-xl bg-surface border border-white/[0.07] p-3.5 space-y-1.5">

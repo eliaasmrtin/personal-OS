@@ -7,6 +7,8 @@ import {
   WORKSPACE_SYSTEM_PROMPT,
 } from "@/lib/agenda-prompts";
 import {
+  AIRateLimitError,
+  checkAndConsumeAIQuota,
   completeChat,
   getAIProvider,
   sanitizeAIErrorMessage,
@@ -140,6 +142,7 @@ export async function POST(req: Request) {
     }
 
     try {
+      checkAndConsumeAIQuota();
       const parseSystem = memoryReadonlyBlock
         ? `${PARSE_EVENT_SYSTEM_PROMPT}\n\n${memoryReadonlyBlock}`
         : PARSE_EVENT_SYSTEM_PROMPT;
@@ -155,6 +158,7 @@ export async function POST(req: Request) {
           reasoning: "fast",
           modelId: body.modelId,
           thinkingLevel: body.thinkingLevel,
+          quotaChecked: true,
           responseSchema: PARSE_EVENT_SCHEMA,
           signal: req.signal,
         },
@@ -190,6 +194,15 @@ export async function POST(req: Request) {
 
       return NextResponse.json({ event });
     } catch (err) {
+      if (err instanceof AIRateLimitError) {
+        return NextResponse.json(
+          { error: err.message },
+          {
+            status: 429,
+            headers: err.retryAfterSeconds ? { "Retry-After": String(err.retryAfterSeconds) } : undefined,
+          },
+        );
+      }
       return NextResponse.json(
         { error: sanitizeAIErrorMessage(err) || "Error al interpretar el evento." },
         { status: 500 },
@@ -201,6 +214,21 @@ export async function POST(req: Request) {
   if (mode === "inbox_summary") {
     if (emails.length === 0) {
       return NextResponse.json({ error: "No hay correos para resumir." }, { status: 400 });
+    }
+
+    try {
+      checkAndConsumeAIQuota();
+    } catch (err) {
+      if (err instanceof AIRateLimitError) {
+        return NextResponse.json(
+          { error: err.message },
+          {
+            status: 429,
+            headers: err.retryAfterSeconds ? { "Retry-After": String(err.retryAfterSeconds) } : undefined,
+          },
+        );
+      }
+      throw err;
     }
 
     const summarySystem = memoryReadonlyBlock
@@ -219,6 +247,7 @@ export async function POST(req: Request) {
         reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
         modelId: body.modelId,
         thinkingLevel: body.thinkingLevel,
+        quotaChecked: true,
         signal: req.signal,
       }),
     );
@@ -236,6 +265,21 @@ export async function POST(req: Request) {
     const email = body.focusedEmail;
     if (!email) {
       return NextResponse.json({ error: "Falta el correo de destino." }, { status: 400 });
+    }
+
+    try {
+      checkAndConsumeAIQuota();
+    } catch (err) {
+      if (err instanceof AIRateLimitError) {
+        return NextResponse.json(
+          { error: err.message },
+          {
+            status: 429,
+            headers: err.retryAfterSeconds ? { "Retry-After": String(err.retryAfterSeconds) } : undefined,
+          },
+        );
+      }
+      throw err;
     }
 
     const instruction = body.replyInstruction?.trim()
@@ -258,6 +302,7 @@ export async function POST(req: Request) {
         reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
         modelId: body.modelId,
         thinkingLevel: body.thinkingLevel,
+        quotaChecked: true,
         signal: req.signal,
       }),
     );
@@ -336,6 +381,21 @@ export async function POST(req: Request) {
     contextBlocks.push(...resolvedAttachments.textContextBlocks);
   }
 
+  try {
+    checkAndConsumeAIQuota();
+  } catch (err) {
+    if (err instanceof AIRateLimitError) {
+      return NextResponse.json(
+        { error: err.message },
+        {
+          status: 429,
+          headers: err.retryAfterSeconds ? { "Retry-After": String(err.retryAfterSeconds) } : undefined,
+        },
+      );
+    }
+    throw err;
+  }
+
   const stream = toNDJSONStream(
     provider.streamEvents({
       system: contextBlocks.join("\n\n"),
@@ -344,6 +404,7 @@ export async function POST(req: Request) {
       reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
       modelId: body.modelId,
       thinkingLevel: body.thinkingLevel,
+      quotaChecked: true,
       tools: enableTools ? WORKSPACE_DATA_TOOLS : undefined,
       onToolCall: enableTools
         ? async (call) => {

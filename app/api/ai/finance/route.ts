@@ -1,5 +1,12 @@
 import { NextResponse } from "next/server";
-import { getAIProvider, sanitizeAIErrorMessage, toNDJSONStream, type AIMessage } from "@/lib/ai";
+import {
+  AIRateLimitError,
+  checkAndConsumeAIQuota,
+  getAIProvider,
+  sanitizeAIErrorMessage,
+  toNDJSONStream,
+  type AIMessage,
+} from "@/lib/ai";
 import { FINANCE_DATA_TOOLS, tryHandleFinanceDataTool } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
@@ -113,6 +120,21 @@ export async function POST(req: Request) {
       ? [...WEB_TOOL_DEFINITIONS, MARKET_LOOKUP_TOOL_DEFINITION]
       : undefined;
 
+  try {
+    checkAndConsumeAIQuota();
+  } catch (err) {
+    if (err instanceof AIRateLimitError) {
+      return NextResponse.json(
+        { error: err.message },
+        {
+          status: 429,
+          headers: err.retryAfterSeconds ? { "Retry-After": String(err.retryAfterSeconds) } : undefined,
+        },
+      );
+    }
+    throw err;
+  }
+
   const stream = toNDJSONStream(
     provider.streamEvents({
       system,
@@ -121,6 +143,7 @@ export async function POST(req: Request) {
       reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
       modelId: body.modelId,
       thinkingLevel: body.thinkingLevel,
+      quotaChecked: true,
       enableCodeExecution: true,
       tools,
       onToolCall: tools

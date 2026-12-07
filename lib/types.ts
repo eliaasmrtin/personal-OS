@@ -591,6 +591,14 @@ export interface AILastUsedInfo {
   fallbackFrom?: string;
 }
 
+export interface AIUsageStatus {
+  todayCount: number;
+  dailyMax: number;
+  minuteCount: number;
+  minuteMax: number;
+  dateKey: string;
+}
+
 export interface AIStatusResponse {
   configured: boolean;
   provider?: AIProviderId;
@@ -602,6 +610,7 @@ export interface AIStatusResponse {
   defaultModelId?: string;
   vertexConfigured?: boolean;
   lastUsed: AILastUsedInfo | null;
+  usage?: AIUsageStatus;
   error?: string;
 }
 

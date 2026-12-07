@@ -97,6 +97,7 @@ Leyenda: `[x]` hecho · `[ ]` pendiente
 - [x] Compositor reutilizable (`ChatComposer` + `ChatMessageAttachments`) en todos los chats: clip (`📎`) para imágenes (`png`, `jpg`, `webp`) y archivos (`pdf`, `txt`, `md`, `csv`), pegado `Ctrl+V`, drag & drop y miniaturas con botón `X`
 - [x] Compresión automática de imágenes en navegador + offload a Supabase Storage `ai-attachments` para archivos > 2,5 MB con descarga autenticada en servidor (`lib/ai-attachments.ts`, `lib/ai-attachments-server.ts`) y soporte nativo de imágenes en Gemini/Vertex
 - [x] Modo **Chat Global (Copiloto)** en `/chat` y `/api/ai/chat` accesible desde barra lateral, barra móvil y `⌘K`, con memoria persistente, modelos elegidos, historial, adjuntos y toggles opcionales de contexto (Apuntes, Exámenes, Portfolio)
+- [x] Protección de costes y anti-bucles (Capa 4 en `lib/ai.ts`): `AI_DAILY_MAX_REQUESTS` (`80`/día), `AI_RATE_LIMIT_PER_MIN` (`12`/min) con HTTP `429` en español antes de llamar a los proveedores, `maxOutputTokens` (`4096` rápido / `8192` profundo) y contador en **Estado IA**
 
 ## Transversal (continuo)
 - [ ] Sincronización offline-first (cola local → Supabase)

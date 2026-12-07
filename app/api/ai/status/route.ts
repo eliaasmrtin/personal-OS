@@ -3,6 +3,7 @@ import {
   getAIModelCatalog,
   getAIProvider,
   getAIProvidersStatus,
+  getAIUsageStatus,
   getDefaultModelId,
   getLastUsedAI,
 } from "@/lib/ai";
@@ -16,6 +17,7 @@ export async function GET() {
   const models = getAIModelCatalog();
   const defaultModelId = getDefaultModelId();
   const vertexConfigured = isVertexConfigured();
+  const usage = getAIUsageStatus();
 
   try {
     const provider = getAIProvider();
@@ -32,6 +34,7 @@ export async function GET() {
       defaultModelId,
       vertexConfigured,
       lastUsed,
+      usage,
     };
     return NextResponse.json(body);
   } catch (err) {
@@ -42,6 +45,7 @@ export async function GET() {
       defaultModelId,
       vertexConfigured,
       lastUsed: getLastUsedAI(),
+      usage,
       error: err instanceof Error ? err.message : "Error al inicializar el proveedor de IA.",
     };
     return NextResponse.json(body);

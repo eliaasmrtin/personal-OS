@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import {
+  AIRateLimitError,
+  checkAndConsumeAIQuota,
   getAIProvider,
   sanitizeAIErrorMessage,
   toNDJSONStream,
@@ -159,6 +161,21 @@ export async function POST(req: Request) {
     contextBlocks.push(memoryBlock);
   }
 
+  try {
+    checkAndConsumeAIQuota();
+  } catch (err) {
+    if (err instanceof AIRateLimitError) {
+      return NextResponse.json(
+        { error: err.message },
+        {
+          status: 429,
+          headers: err.retryAfterSeconds ? { "Retry-After": String(err.retryAfterSeconds) } : undefined,
+        },
+      );
+    }
+    throw err;
+  }
+
   const stream = toNDJSONStream(
     provider.streamEvents({
       system: contextBlocks.join("\n\n"),
@@ -167,6 +184,8 @@ export async function POST(req: Request) {
       reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
       modelId: body.modelId,
       thinkingLevel: body.thinkingLevel,
+      maxOutputTokens: 8192,
+      quotaChecked: true,
       enableCodeExecution: enableAgenticTools,
       tools: enableAgenticTools ? [...WEB_TOOL_DEFINITIONS, ...STUDY_DATA_TOOLS] : undefined,
       onToolCall: enableAgenticTools

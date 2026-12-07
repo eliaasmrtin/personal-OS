@@ -333,6 +333,7 @@ interface AIChatRequest {
 - **Gemini AI Studio y Vertex AI** (`lib/ai-providers/gemini.ts`): `@google/genai` → `client.interactions.create`, catálogo seleccionable (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.5-flash-lite` y variantes `vertex:gemini-4-*` con `vertexai: true`), selector de nivel de razonamiento Gemini 4 (`low` / `medium` / `high`), herramientas, ejecución de código Python (`code_execution`) y salida estructurada JSON (`response_format`).
 - **OpenAI-compatible** (`lib/ai-providers/openai-compatible.ts`): implementa `OpenRouter` (`openrouter/free`), `Groq` (`openai/gpt-oss-120b`) y `Ollama` local con streaming SSE, salida JSON y bucle de herramientas con fallback automático.
 - **Memoria persistente (`ai_memories`)**: los recuerdos activos (`perfil`, `estudios`, `economia`, `preferencias`) se inyectan automáticamente en el *System Prompt* de todos los endpoints `/api/ai/*`. Se crean desde la detección silenciosa `[[MEMORY:...]]` en el chat, el botón *"Recordar esto"* en cualquier mensaje o el gestor `AIMemoryModal`.
+- **Protección de costes y anti-bucles (Capa 4)**: `lib/ai.ts` aplica en servidor un tope diario (`AI_DAILY_MAX_REQUESTS`, por defecto `80` entre todos los `/api/ai/*`), un limitador de ráfaga por minuto (`AI_RATE_LIMIT_PER_MIN`, por defecto `12`, devolviendo HTTP `429` sin llamar a Gemini/Vertex AI) y `maxOutputTokens` acotado (`4096` en chat rápido, `8192` en estudio/análisis profundo), con contador visible en `AIStatusControl`.
 - Las respuestas fluyen en NDJSON (`AIStreamEvent`) combinando estado en vivo, metadatos del modelo/proveedor usado (`meta`), citas verificadas y tarjetas de acción híbrida.
 - En la cabecera de los paneles IA, `ModelSelector` permite elegir modelo y nivel de razonamiento y guarda la preferencia en `localStorage`; en el shell (`components/shell/AIStatusControl.tsx`) se configuran el modelo por defecto, el gestor de memoria y el estado de los proveedores.
 
@@ -357,6 +358,8 @@ sequenceDiagram
 |---|---|---|
 | `APP_ACCESS_PASSWORD` | Sí | Contraseña global de acceso (fail-closed; sin ella nadie puede entrar) |
 | `AI_PROVIDER` | No | Proveedor preferido (`gemini` o `vertex`; PDFs priorizan siempre `gemini`/`vertex`) |
+| `AI_DAILY_MAX_REQUESTS` | No | Tope diario de seguridad entre todos los `/api/ai/*` (por defecto `80`) |
+| `AI_RATE_LIMIT_PER_MIN` | No | Límite anti-bucles por minuto en servidor (por defecto `12`) |
 | `GEMINI_API_KEY` | No | Proveedor 1A · Google AI Studio (soporte nativo de PDFs) |
 | `GEMINI_MODEL` | No | Modelo por defecto (por defecto `gemini-3.8-flash`) |
 | `GEMINI_DEEP_MODEL` | No | Modelo modo profundo por defecto (por defecto `gemini-4-hydrogen`) |
