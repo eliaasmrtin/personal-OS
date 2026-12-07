@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAIProvider, sanitizeAIErrorMessage, toNDJSONStream, type AIMessage } from "@/lib/ai";
 import { FINANCE_DATA_TOOLS, tryHandleFinanceDataTool } from "@/lib/ai-action-tools";
+import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import {
   MARKET_LOOKUP_TOOL_DEFINITION,
@@ -48,8 +49,29 @@ export async function POST(req: Request) {
     .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
     .map((m) => ({ role: m.role, content: m.content }));
 
-  if (messages.length === 0 && !body.action) {
+  const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+  if (messages.length === 0 && !body.action && !hasAttachments) {
     return NextResponse.json({ error: "Falta la consulta financiera." }, { status: 400 });
+  }
+  if (messages.length === 0 && hasAttachments) {
+    messages.push({ role: "user", content: "Analiza los archivos adjuntos." });
+  } else {
+    const last = messages.at(-1);
+    if (last && last.role === "user" && !last.content.trim() && hasAttachments) {
+      messages[messages.length - 1] = {
+        role: "user",
+        content: "Analiza los archivos adjuntos.",
+      };
+    }
+  }
+
+  let resolvedAttachments: Awaited<ReturnType<typeof resolveIncomingAttachments>>;
+  try {
+    resolvedAttachments = await resolveIncomingAttachments(req, body.attachments);
+  } catch (err) {
+    const status = err instanceof AttachmentResolveError ? err.status : 400;
+    const msg = err instanceof Error ? err.message : "No se pudieron procesar los adjuntos.";
+    return NextResponse.json({ error: msg }, { status });
   }
 
   const rawSummary = typeof body.summary === "string" ? body.summary : "";
@@ -63,6 +85,7 @@ export async function POST(req: Request) {
     FINANCE_SYSTEM_PROMPT,
     `Fecha actual: ${new Date().toISOString().slice(0, 10)}`,
     `<contexto_financiero>\n${summary}\n</contexto_financiero>`,
+    ...resolvedAttachments.textContextBlocks,
   ];
   if (memoryBlock) systemParts.push(memoryBlock);
   const system = systemParts.join("\n\n");
@@ -94,6 +117,7 @@ export async function POST(req: Request) {
     provider.streamEvents({
       system,
       messages,
+      attachments: resolvedAttachments.binaryAttachments,
       reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
       modelId: body.modelId,
       thinkingLevel: body.thinkingLevel,

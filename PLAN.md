@@ -83,7 +83,22 @@ Leyenda: `[x]` hecho · `[ ]` pendiente
 - [x] Carpetas e importación dentro de asignaturas (`study_folders` + `folder_id` en Supabase e IndexedDB v6, árbol colapsable en `SubjectSidebar`, drag & drop entre carpetas, menú "Mover a carpeta" para móvil, subida de PDF directa a carpeta, importación recursiva desde el ordenador de `.md`/`.txt`/`.pdf` en `lib/folder-import.ts` y aviso de resumen)
 - [x] Pestaña dedicada `/flashcards` en el menú lateral (`AppShell`) y pulido integral del sistema de estudio: `ReviewSession` con Deshacer (`Z`/`⌘Z`), Posponer 1 día (`S`) y ritmo (`s/tarjeta`), `FlashcardsWorkspace` con Práctica libre por mazo, chips de etiquetas, repaso del filtro actual y exportación `.tsv`, `NoteEditor` con previsualización y repaso directo del apunte actual + tiempo de lectura + copiar Markdown, y botón rápido **"Débiles"** en `ExamsWorkspace`
 
+## Fase 6A — Selector de Modelos Potentes, Vertex AI y Memoria Persistente ✅
+
+- [x] Catálogo seleccionable de modelos Gemini 4 (`Carbon`, `Neon`, `Hydrogen`), Gemini 3.8/3.5, OpenRouter, Groq y Ollama (`ModelSelector`) con nivel de razonamiento (`low`/`medium`/`high`)
+- [x] Soporte nativo de Google Cloud Vertex AI (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_CREDENTIALS_JSON`) y fallback automático entre proveedores
+- [x] Memoria persistente `ai_memories` en Supabase (RLS) e IndexedDB v7 con inyección en `/api/ai/*`, detección silenciosa `[[MEMORY:...]]`, botón *"Recordar esto"* y gestor `AIMemoryModal`
+
+## Fase 6B — Historial de Chats, Adjuntos Multimodales y Chat Global ✅
+
+- [x] Tablas `ai_conversations` y `ai_messages` con RLS `auth.uid() = user_id` y bucket privado `ai-attachments` en `supabase/schema.sql`, más stores e IndexedDB v8 en `lib/storage.ts`, `lib/storage-local.ts` y `lib/storage-supabase.ts`
+- [x] Persistencia automática por conversación y sincronización PC/móvil (`lib/use-persistent-chat.ts`) con título corto autogenerado tras el primer mensaje
+- [x] Cabecera con **"+ Nuevo chat"** y desplegable **"Historial"** (`ChatHistoryBar` con abrir, renombrar y borrar) en Estudio, Economía, Briefing y Agenda
+- [x] Compositor reutilizable (`ChatComposer` + `ChatMessageAttachments`) en todos los chats: clip (`📎`) para imágenes (`png`, `jpg`, `webp`) y archivos (`pdf`, `txt`, `md`, `csv`), pegado `Ctrl+V`, drag & drop y miniaturas con botón `X`
+- [x] Compresión automática de imágenes en navegador + offload a Supabase Storage `ai-attachments` para archivos > 2,5 MB con descarga autenticada en servidor (`lib/ai-attachments.ts`, `lib/ai-attachments-server.ts`) y soporte nativo de imágenes en Gemini/Vertex
+- [x] Modo **Chat Global (Copiloto)** en `/chat` y `/api/ai/chat` accesible desde barra lateral, barra móvil y `⌘K`, con memoria persistente, modelos elegidos, historial, adjuntos y toggles opcionales de contexto (Apuntes, Exámenes, Portfolio)
+
 ## Transversal (continuo)
 - [ ] Sincronización offline-first (cola local → Supabase)
-- [ ] Búsqueda global (⌘K)
+- [x] Búsqueda global (⌘K)
 - [ ] Tests (unitarios de repositorios, e2e de flujos clave)

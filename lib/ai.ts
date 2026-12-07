@@ -42,9 +42,9 @@ export interface AIMessage {
 }
 
 export interface AIAttachment {
-  kind: "pdf";
+  kind: "pdf" | "image";
   name: string;
-  mimeType: "application/pdf";
+  mimeType: string;
   /** Contenido en base64 (sin prefijo data:) */
   base64: string;
 }
@@ -453,9 +453,9 @@ class MultiAIProvider implements AIProvider {
   }
 
   async *streamEvents(req: AIChatRequest): AsyncIterable<AIStreamEvent> {
-    const hasPdf = Boolean(req.attachments?.some((a) => a.kind === "pdf"));
+    const hasBinaryAttachment = Boolean(req.attachments && req.attachments.length > 0);
     const requestedProviderId = resolveProviderFromModelId(req.modelId);
-    const chain = this.getConfiguredChain(hasPdf, requestedProviderId);
+    const chain = this.getConfiguredChain(hasBinaryAttachment, requestedProviderId);
 
     if (chain.length === 0) {
       throw new AIConfigError(

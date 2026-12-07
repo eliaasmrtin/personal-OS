@@ -6,22 +6,30 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { DEFAULT_BRIEFING_PREFERENCES } from "./briefing-catalog";
 import { createInitialFSRS, scheduleFSRS } from "./fsrs";
 import type { ParsedFlashcard } from "./remnote-parser";
-import { assertPdf, type Repository } from "./storage";
+import { assertPdf, MAX_CHAT_ATTACHMENT_BYTES, type Repository } from "./storage";
 import { getSupabase } from "./supabase-client";
 import type {
   Account,
   AccountInput,
   AccountType,
+  AIConversation,
+  AIConversationInput,
+  AIConversationModule,
+  AIConversationPatch,
   AIMemory,
   AIMemoryCategory,
   AIMemoryInput,
   AIMemoryPatch,
+  AIMessageInput,
+  AIMessageRecord,
   AssetCategory,
   BriefingCategory,
   BriefingFeedSource,
   BriefingNewsItem,
   BriefingPreferences,
   BriefingPreferencesInput,
+  ChatAttachmentMeta,
+  ChatRole,
   DailyBriefing,
   DailyBriefingInput,
   Exam,
@@ -56,6 +64,7 @@ import { getLocalDateKey, nowIso, uid } from "./utils";
 
 const BUCKET = "pdfs";
 const IMAGES_BUCKET = "flashcard-images";
+const AI_ATTACHMENTS_BUCKET = "ai-attachments";
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 interface SubjectRow {
@@ -206,6 +215,24 @@ interface AIMemoryRow {
   created_at: string;
   updated_at: string;
 }
+interface AIConversationRow {
+  id: string;
+  module: AIConversationModule;
+  context_id: string | null;
+  title: string;
+  model_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+interface AIMessageRow {
+  id: string;
+  conversation_id: string;
+  role: ChatRole;
+  content: string;
+  attachments: ChatAttachmentMeta[] | null;
+  model_used: string | null;
+  created_at: string;
+}
 
 const toSubject = (r: SubjectRow): Subject => ({
   id: r.id,
@@ -347,6 +374,24 @@ const toStudyStats = (r: StudyStatsRow): StudyStats => ({
   todayReviews: Number(r.today_reviews) || 0,
   todayDate: r.today_date,
   updatedAt: r.updated_at,
+});
+const toAIConversation = (r: AIConversationRow): AIConversation => ({
+  id: r.id,
+  module: r.module,
+  contextId: r.context_id ?? null,
+  title: r.title,
+  modelId: r.model_id ?? null,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+const toAIMessageRecord = (r: AIMessageRow): AIMessageRecord => ({
+  id: r.id,
+  conversationId: r.conversation_id,
+  role: r.role,
+  content: r.content,
+  attachments: Array.isArray(r.attachments) ? r.attachments : [],
+  modelUsed: r.model_used ?? null,
+  createdAt: r.created_at,
 });
 
 function check<T>(res: { data: T | null; error: { message: string } | null }): T {
@@ -1288,5 +1333,153 @@ export class SupabaseRepository implements Repository {
 
   async deleteMemory(id: string): Promise<void> {
     check(await this.sb.from("ai_memories").delete().eq("id", id));
+  }
+
+  // --- Fase 6B · Historial de chats persistente y adjuntos -----------------
+
+  async listConversations(
+    module?: AIConversationModule,
+    limit = 50,
+  ): Promise<AIConversation[]> {
+    let query = this.sb
+      .from("ai_conversations")
+      .select("*")
+      .order("updated_at", { ascending: false })
+      .limit(Math.max(1, limit));
+    if (module) {
+      query = query.eq("module", module);
+    }
+    const rows = check<AIConversationRow[]>(await query);
+    return rows.map(toAIConversation);
+  }
+
+  async createConversation(input: AIConversationInput): Promise<AIConversation> {
+    const title = (input.title || "Nueva conversación").trim().slice(0, 200) || "Nueva conversación";
+    const row = check<AIConversationRow>(
+      await this.sb
+        .from("ai_conversations")
+        .insert({
+          user_id: await this.userId(),
+          module: input.module,
+          context_id: input.contextId ?? null,
+          title,
+          model_id: input.modelId ?? null,
+        })
+        .select()
+        .single(),
+    );
+    return toAIConversation(row);
+  }
+
+  async updateConversation(id: string, patch: AIConversationPatch): Promise<AIConversation> {
+    const payload: Record<string, unknown> = {};
+    if (patch.title !== undefined) {
+      const trimmed = patch.title.trim().slice(0, 200);
+      if (trimmed) payload.title = trimmed;
+    }
+    if (patch.modelId !== undefined) payload.model_id = patch.modelId;
+    if (patch.contextId !== undefined) payload.context_id = patch.contextId;
+
+    const row = check<AIConversationRow>(
+      await this.sb.from("ai_conversations").update(payload).eq("id", id).select().single(),
+    );
+    return toAIConversation(row);
+  }
+
+  async deleteConversation(id: string): Promise<void> {
+    const msgs = await this.listMessages(id).catch(() => [] as AIMessageRecord[]);
+    const pathsToRemove = msgs
+      .flatMap((m) => m.attachments ?? [])
+      .map((a) => a.storagePath)
+      .filter((p): p is string => Boolean(p && !p.startsWith("local-att:") && !p.startsWith("data:")));
+    if (pathsToRemove.length > 0) {
+      await this.sb.storage.from(AI_ATTACHMENTS_BUCKET).remove(pathsToRemove).catch(() => undefined);
+    }
+    check(await this.sb.from("ai_conversations").delete().eq("id", id));
+  }
+
+  async listMessages(conversationId: string): Promise<AIMessageRecord[]> {
+    const rows = check<AIMessageRow[]>(
+      await this.sb
+        .from("ai_messages")
+        .select("*")
+        .eq("conversation_id", conversationId)
+        .order("created_at", { ascending: true }),
+    );
+    return rows.map(toAIMessageRecord);
+  }
+
+  async addMessage(input: AIMessageInput): Promise<AIMessageRecord> {
+    const row = check<AIMessageRow>(
+      await this.sb
+        .from("ai_messages")
+        .insert({
+          conversation_id: input.conversationId,
+          user_id: await this.userId(),
+          role: input.role,
+          content: input.content,
+          attachments: input.attachments ?? [],
+          model_used: input.modelUsed ?? null,
+        })
+        .select()
+        .single(),
+    );
+    await this.sb
+      .from("ai_conversations")
+      .update({ updated_at: nowIso() })
+      .eq("id", input.conversationId);
+    return toAIMessageRecord(row);
+  }
+
+  async uploadChatAttachment(
+    file: File | Blob,
+    fileName: string,
+    conversationId?: string | null,
+  ): Promise<{ storagePath: string; mimeType: string; size: number }> {
+    if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
+      throw new Error(`"${fileName}" supera el límite de 25 MB.`);
+    }
+    const userId = await this.userId();
+    const mimeType = file.type || "application/octet-stream";
+    const extMatch = fileName.toLowerCase().match(/\.([a-z0-9]{1,8})$/);
+    const ext =
+      extMatch?.[1] ??
+      (mimeType === "application/pdf"
+        ? "pdf"
+        : mimeType === "image/jpeg"
+          ? "jpg"
+          : mimeType === "image/webp"
+            ? "webp"
+            : mimeType === "image/png"
+              ? "png"
+              : mimeType === "text/csv"
+                ? "csv"
+                : mimeType === "text/markdown"
+                  ? "md"
+                  : "txt");
+    const folder = conversationId?.trim() || "general";
+    const path = `${userId}/${folder}/${uid()}.${ext}`;
+    const up = await this.sb.storage
+      .from(AI_ATTACHMENTS_BUCKET)
+      .upload(path, file, { contentType: mimeType, upsert: false });
+    if (up.error) throw new Error(up.error.message);
+    return {
+      storagePath: path,
+      mimeType,
+      size: file.size,
+    };
+  }
+
+  async getChatAttachmentUrl(storagePath: string): Promise<string> {
+    if (storagePath.startsWith("data:") || storagePath.startsWith("http")) {
+      return storagePath;
+    }
+    const { data, error } = await this.sb.storage
+      .from(AI_ATTACHMENTS_BUCKET)
+      .createSignedUrl(storagePath, 3600);
+    if (error || !data?.signedUrl) {
+      throw new Error(error?.message ?? "No se pudo generar enlace del adjunto.");
+    }
+    return data.signedUrl;
   }
 }

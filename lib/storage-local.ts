@@ -5,13 +5,19 @@
 import { DEFAULT_BRIEFING_PREFERENCES } from "./briefing-catalog";
 import { createInitialFSRS, scheduleFSRS } from "./fsrs";
 import type { ParsedFlashcard } from "./remnote-parser";
-import { assertPdf, type Repository } from "./storage";
+import { assertPdf, MAX_CHAT_ATTACHMENT_BYTES, type Repository } from "./storage";
 import type {
   Account,
   AccountInput,
+  AIConversation,
+  AIConversationInput,
+  AIConversationModule,
+  AIConversationPatch,
   AIMemory,
   AIMemoryInput,
   AIMemoryPatch,
+  AIMessageInput,
+  AIMessageRecord,
   BriefingPreferences,
   BriefingPreferencesInput,
   DailyBriefing,
@@ -41,7 +47,7 @@ import type {
 import { getLocalDateKey, nowIso, uid } from "./utils";
 
 const DB_NAME = "personal-os";
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 type StoreName =
@@ -60,7 +66,10 @@ type StoreName =
   | "study_stats"
   | "flashcard_images"
   | "exams"
-  | "ai_memories";
+  | "ai_memories"
+  | "ai_conversations"
+  | "ai_messages"
+  | "ai_attachment_blobs";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -113,6 +122,18 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains("ai_memories")) {
         db.createObjectStore("ai_memories", { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains("ai_conversations")) {
+        db.createObjectStore("ai_conversations", { keyPath: "id" }).createIndex("module", "module");
+      }
+      if (!db.objectStoreNames.contains("ai_messages")) {
+        db.createObjectStore("ai_messages", { keyPath: "id" }).createIndex(
+          "conversationId",
+          "conversationId",
+        );
+      }
+      if (!db.objectStoreNames.contains("ai_attachment_blobs")) {
+        db.createObjectStore("ai_attachment_blobs");
       }
     };
     req.onsuccess = () => {
@@ -1025,5 +1046,136 @@ export class LocalRepository implements Repository {
     const tx = db.transaction("ai_memories", "readwrite");
     tx.objectStore("ai_memories").delete(id);
     await txDone(tx);
+  }
+
+  // --- Fase 6B · Historial de chats persistente y adjuntos -----------------
+
+  async listConversations(
+    module?: AIConversationModule,
+    limit = 50,
+  ): Promise<AIConversation[]> {
+    const rows = module
+      ? await this.getAllByIndex<AIConversation>("ai_conversations", "module", module)
+      : await this.getAll<AIConversation>("ai_conversations");
+    return rows
+      .sort(
+        (a, b) =>
+          b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt),
+      )
+      .slice(0, Math.max(1, limit));
+  }
+
+  async createConversation(input: AIConversationInput): Promise<AIConversation> {
+    const now = nowIso();
+    const conv: AIConversation = {
+      id: uid(),
+      module: input.module,
+      contextId: input.contextId ?? null,
+      title: (input.title || "Nueva conversación").trim().slice(0, 200) || "Nueva conversación",
+      modelId: input.modelId ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.put("ai_conversations", conv);
+    return conv;
+  }
+
+  async updateConversation(id: string, patch: AIConversationPatch): Promise<AIConversation> {
+    const current = await this.get<AIConversation>("ai_conversations", id);
+    if (!current) throw new Error("Conversación no encontrada.");
+    const next: AIConversation = {
+      ...current,
+      title:
+        patch.title !== undefined
+          ? patch.title.trim().slice(0, 200) || current.title
+          : current.title,
+      modelId: patch.modelId !== undefined ? patch.modelId : current.modelId,
+      contextId: patch.contextId !== undefined ? patch.contextId : current.contextId,
+      updatedAt: nowIso(),
+    };
+    await this.put("ai_conversations", next);
+    return next;
+  }
+
+  async deleteConversation(id: string): Promise<void> {
+    const msgs = await this.getAllByIndex<AIMessageRecord>("ai_messages", "conversationId", id);
+    const db = await this.db();
+    const tx = db.transaction(["ai_conversations", "ai_messages", "ai_attachment_blobs"], "readwrite");
+    tx.objectStore("ai_conversations").delete(id);
+    const msgStore = tx.objectStore("ai_messages");
+    const blobStore = tx.objectStore("ai_attachment_blobs");
+    for (const msg of msgs) {
+      msgStore.delete(msg.id);
+      for (const att of msg.attachments ?? []) {
+        if (att.storagePath?.startsWith("local-att:")) {
+          blobStore.delete(att.storagePath.slice("local-att:".length));
+        }
+      }
+    }
+    await txDone(tx);
+  }
+
+  async listMessages(conversationId: string): Promise<AIMessageRecord[]> {
+    const msgs = await this.getAllByIndex<AIMessageRecord>(
+      "ai_messages",
+      "conversationId",
+      conversationId,
+    );
+    return msgs.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async addMessage(input: AIMessageInput): Promise<AIMessageRecord> {
+    const now = nowIso();
+    const record: AIMessageRecord = {
+      id: uid(),
+      conversationId: input.conversationId,
+      role: input.role,
+      content: input.content,
+      attachments: input.attachments ?? [],
+      modelUsed: input.modelUsed ?? null,
+      createdAt: now,
+    };
+    const conv = await this.get<AIConversation>("ai_conversations", input.conversationId);
+    const db = await this.db();
+    const tx = db.transaction(["ai_messages", "ai_conversations"], "readwrite");
+    tx.objectStore("ai_messages").put(record);
+    if (conv) {
+      tx.objectStore("ai_conversations").put({ ...conv, updatedAt: now });
+    }
+    await txDone(tx);
+    return record;
+  }
+
+  async uploadChatAttachment(
+    file: File | Blob,
+    fileName: string,
+  ): Promise<{ storagePath: string; mimeType: string; size: number }> {
+    if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
+      throw new Error(`"${fileName}" supera el límite de 25 MB.`);
+    }
+    const id = uid();
+    const mimeType = file.type || "application/octet-stream";
+    const blob = new Blob([await file.arrayBuffer()], { type: mimeType });
+    const db = await this.db();
+    const tx = db.transaction("ai_attachment_blobs", "readwrite");
+    tx.objectStore("ai_attachment_blobs").put(blob, id);
+    await txDone(tx);
+    return {
+      storagePath: `local-att:${id}`,
+      mimeType,
+      size: blob.size,
+    };
+  }
+
+  async getChatAttachmentUrl(storagePath: string): Promise<string> {
+    if (storagePath.startsWith("data:") || storagePath.startsWith("http")) {
+      return storagePath;
+    }
+    const key = storagePath.startsWith("local-att:")
+      ? storagePath.slice("local-att:".length)
+      : storagePath;
+    const blob = await this.get<Blob>("ai_attachment_blobs", key);
+    if (!blob) throw new Error("No se encontró el adjunto en almacenamiento local.");
+    return URL.createObjectURL(blob);
   }
 }

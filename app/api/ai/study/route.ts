@@ -7,6 +7,7 @@ import {
   type AIMessage,
 } from "@/lib/ai";
 import { STUDY_DATA_TOOLS, tryHandleStudyDataTool } from "@/lib/ai-action-tools";
+import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import { tryHandleWebTool, WEB_TOOL_DEFINITIONS } from "@/lib/ai-web-tools";
 import { actionInstruction, STUDY_SYSTEM_PROMPT } from "@/lib/study-prompts";
@@ -50,8 +51,20 @@ export async function POST(req: Request) {
     .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
     .map((m) => ({ role: m.role, content: m.content }));
 
-  if (messages.length === 0 && !body.action) {
+  const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+  if (messages.length === 0 && !body.action && !hasAttachments) {
     return NextResponse.json({ error: "Falta el mensaje para la IA." }, { status: 400 });
+  }
+  if (messages.length === 0 && hasAttachments) {
+    messages.push({ role: "user", content: "Analiza los archivos adjuntos." });
+  } else {
+    const last = messages.at(-1);
+    if (last && last.role === "user" && !last.content.trim() && hasAttachments) {
+      messages[messages.length - 1] = {
+        role: "user",
+        content: "Analiza los archivos adjuntos.",
+      };
+    }
   }
 
   const contextBlocks: string[] = [
@@ -101,6 +114,18 @@ export async function POST(req: Request) {
     contextBlocks.push(
       `PDF adjunto de la asignatura: "${body.pdf.name}". Úsalo como fuente principal si la pregunta o acción se refiere al documento.`,
     );
+  }
+
+  try {
+    const resolved = await resolveIncomingAttachments(req, body.attachments);
+    attachments.push(...resolved.binaryAttachments);
+    if (resolved.textContextBlocks.length > 0) {
+      contextBlocks.push(...resolved.textContextBlocks);
+    }
+  } catch (err) {
+    const status = err instanceof AttachmentResolveError ? err.status : 400;
+    const msg = err instanceof Error ? err.message : "No se pudieron procesar los adjuntos.";
+    return NextResponse.json({ error: msg }, { status });
   }
 
   if (body.action) {

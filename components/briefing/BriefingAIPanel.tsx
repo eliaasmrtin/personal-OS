@@ -9,25 +9,29 @@ import {
   Copy,
   ExternalLink,
   PanelRightClose,
-  RotateCcw,
-  Send,
-  Square,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { AIMessageExtras } from "@/components/ui/AIMessageExtras";
+import { ChatComposer } from "@/components/ui/ChatComposer";
+import { ChatHistoryBar } from "@/components/ui/ChatHistoryBar";
+import { ChatMessageAttachments } from "@/components/ui/ChatMessageAttachments";
 import { ModelSelector } from "@/components/ui/ModelSelector";
+import { prepareAttachmentsForSend, type DraftAttachment } from "@/lib/ai-attachments";
 import { consumeAIStream, getAIRequestContext, saveAIMemory } from "@/lib/ai-client";
 import { parseMemoryTags } from "@/lib/ai-memory";
 import { useAIPreferences } from "@/lib/ai-preferences";
 import { BRIEFING_CATEGORY_MAP } from "@/lib/briefing-catalog";
 import { BRIEFING_QUICK_ACTIONS } from "@/lib/briefing-prompts";
 import type {
+  AIIncomingAttachment,
   AISource,
   BriefingAIRequestBody,
   BriefingNewsItem,
   BriefingQuickAction,
+  ChatAttachmentMeta,
   ChatMessage,
 } from "@/lib/types";
+import { usePersistentChat } from "@/lib/use-persistent-chat";
 import { cn, sanitizeExternalUrl, uid } from "@/lib/utils";
 
 interface BriefingAIPanelProps {
@@ -58,9 +62,27 @@ export function BriefingAIPanel({
   } = useAIPreferences();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
+  const [drafts, setDrafts] = useState<DraftAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [rememberedIds, setRememberedIds] = useState<Set<string>>(new Set());
+
+  const {
+    repo,
+    ensureRepo,
+    conversations,
+    activeConversationId,
+    selectConversation,
+    startNewChat,
+    renameConversation,
+    deleteConversation,
+    persistTurnStart,
+    persistAssistantReply,
+  } = usePersistentChat({
+    module: "briefing",
+    contextId: selectedNews?.id ?? null,
+  });
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -75,33 +97,71 @@ export function BriefingAIPanel({
     opts?: { action?: BriefingQuickAction; label?: string },
   ) {
     const trimmed = text.trim();
-    if (!trimmed || streaming) return;
+    const currentDrafts = opts?.action ? [] : drafts;
+    if ((!trimmed && currentDrafts.length === 0) || streaming) return;
 
-    const userMsg: ChatMessage = {
-      id: uid(),
-      role: "user",
-      content: trimmed,
-      label: opts?.label,
-    };
+    setAttachError(null);
     const assistantId = uid();
-    const history = [...messages, userMsg];
-
-    setMessages([...history, { id: assistantId, role: "assistant", content: "" }]);
-    if (!opts?.action) setInput("");
-    setStreaming(true);
 
     const controller = new AbortController();
     abortRef.current = controller;
+    setStreaming(true);
+
+    let activeConvId = activeConversationId;
+    let resolvedModelUsed: string | null = modelId ?? null;
 
     try {
+      let incomingAttachments: AIIncomingAttachment[] = [];
+      let persistedAttachments: ChatAttachmentMeta[] = [];
+
+      if (currentDrafts.length > 0) {
+        const activeRepo = await ensureRepo();
+        const prepared = await prepareAttachmentsForSend(currentDrafts, {
+          repo: activeRepo,
+          conversationId: activeConvId,
+        });
+        incomingAttachments = prepared.incoming;
+        persistedAttachments = prepared.persisted;
+      }
+
+      const userMsg: ChatMessage = {
+        id: uid(),
+        role: "user",
+        content: trimmed,
+        label: opts?.label,
+        attachments: persistedAttachments.length > 0 ? persistedAttachments : undefined,
+      };
+      const history = [...messages, userMsg];
+
+      setMessages([...history, { id: assistantId, role: "assistant", content: "" }]);
+      if (!opts?.action) {
+        setInput("");
+        setDrafts([]);
+      }
+
+      try {
+        activeConvId = await persistTurnStart({
+          conversationId: activeConvId,
+          text: opts?.label ? `${opts.label}: ${trimmed}` : trimmed,
+          attachments: persistedAttachments,
+          modelId,
+        });
+      } catch {
+        // continuar aunque falle persistencia
+      }
+
       const { headers, memories } = await getAIRequestContext();
 
       const body: BriefingAIRequestBody = {
-        messages: history.map((m) => ({ role: m.role, content: m.content })),
+        messages: history.map((m) => ({
+          role: m.role,
+          content: m.content || (m.attachments?.length ? "Analiza los archivos adjuntos." : ""),
+        })),
         action: opts?.action,
         newsItem: selectedNews,
         allItems,
         executiveSummary,
+        attachments: incomingAttachments.length > 0 ? incomingAttachments : undefined,
         reasoning,
         modelId,
         thinkingLevel,
@@ -136,6 +196,7 @@ export function BriefingAIPanel({
           );
         },
         onMeta: (meta) => {
+          resolvedModelUsed = meta.modelId || meta.model;
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, modelMeta: meta } : m)),
           );
@@ -166,6 +227,7 @@ export function BriefingAIPanel({
         );
       }
 
+      const assistantReply = parsed.cleanText.trim() || "_Sin respuesta del modelo._";
       if (!parsed.cleanText.trim()) {
         setMessages((prev) =>
           prev.map((m) =>
@@ -174,6 +236,14 @@ export function BriefingAIPanel({
               : { ...m, statusLabel: undefined },
           ),
         );
+      }
+
+      if (activeConvId) {
+        await persistAssistantReply({
+          conversationId: activeConvId,
+          content: assistantReply,
+          modelUsed: resolvedModelUsed,
+        }).catch(() => undefined);
       }
     } catch (err) {
       if ((err as Error).name === "AbortError") {
@@ -186,13 +256,18 @@ export function BriefingAIPanel({
         );
       } else {
         const msg = err instanceof Error ? err.message : "Error inesperado.";
-        setMessages((prev) =>
-          prev.map((m) =>
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === assistantId);
+          if (!exists) {
+            setAttachError(msg);
+            return prev;
+          }
+          return prev.map((m) =>
             m.id === assistantId
               ? { ...m, content: msg, error: true, statusLabel: undefined }
               : m,
-          ),
-        );
+          );
+        });
       }
     } finally {
       abortRef.current = null;
@@ -222,16 +297,29 @@ export function BriefingAIPanel({
         <div className="flex items-center justify-between gap-2">
           <div className="text-[13px] font-semibold text-label truncate">Profundizar con IA</div>
           <div className="flex items-center gap-1">
-            {messages.length > 0 && !streaming && (
-              <button
-                type="button"
-                onClick={() => setMessages([])}
-                title="Reiniciar conversación"
-                className="rounded-md p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <ChatHistoryBar
+              conversations={conversations}
+              activeConversationId={activeConversationId}
+              disabled={streaming}
+              onNewChat={() => {
+                startNewChat();
+                setMessages([]);
+                setDrafts([]);
+                setAttachError(null);
+              }}
+              onSelectConversation={async (id) => {
+                const loaded = await selectConversation(id);
+                setMessages(loaded);
+                setDrafts([]);
+                setAttachError(null);
+              }}
+              onRenameConversation={renameConversation}
+              onDeleteConversation={async (id) => {
+                const wasActive = activeConversationId === id;
+                await deleteConversation(id);
+                if (wasActive) setMessages([]);
+              }}
+            />
             {onClose && (
               <button
                 type="button"
@@ -371,9 +459,12 @@ export function BriefingAIPanel({
               >
                 {msg.role === "user" ? (
                   <div className="space-y-1.5">
-                    <div className="whitespace-pre-wrap leading-relaxed">
-                      {msg.label ? <span className="font-medium text-label">{msg.label}</span> : msg.content}
-                    </div>
+                    {(msg.label || msg.content) && (
+                      <div className="whitespace-pre-wrap leading-relaxed">
+                        {msg.label ? <span className="font-medium text-label">{msg.label}</span> : msg.content}
+                      </div>
+                    )}
+                    <ChatMessageAttachments attachments={msg.attachments} repo={repo} />
                     {!msg.label && msg.content.trim().length > 0 && (
                       <div className="flex justify-end">
                         <button
@@ -458,52 +549,24 @@ export function BriefingAIPanel({
       </div>
 
       {/* Entrada */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void sendMessage(input);
-        }}
-        className="p-3 border-t border-white/[0.06]"
-      >
-        <div className="flex items-end gap-2 rounded-lg bg-surface border border-white/[0.09] focus-within:border-white/[0.22] px-3 py-2 transition-colors">
-          <textarea
-            rows={2}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                void sendMessage(input);
-              }
-            }}
-            placeholder={
-              selectedNews
-                ? "Pregunta o debate sobre esta noticia…"
-                : "Pregunta sobre el pulso del día…"
-            }
-            className="flex-1 resize-none bg-transparent text-[13px] text-label placeholder:text-label-3 focus:outline-none max-h-32"
-          />
-          {streaming ? (
-            <button
-              type="button"
-              onClick={() => abortRef.current?.abort()}
-              title="Detener"
-              className="rounded-md bg-sys-red/20 hover:bg-sys-red/30 p-2 text-sys-red transition-colors shrink-0"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!input.trim()}
-              title="Enviar (Enter)"
-              className="rounded-md bg-accent hover:bg-accent-hover disabled:opacity-35 p-2 text-white transition-colors shrink-0"
-            >
-              <Send className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </form>
+      <div className="p-3 border-t border-white/[0.06]">
+        <ChatComposer
+          value={input}
+          onChange={setInput}
+          drafts={drafts}
+          onDraftsChange={setDrafts}
+          onSend={() => void sendMessage(input)}
+          onStop={() => abortRef.current?.abort()}
+          streaming={streaming}
+          error={attachError}
+          onError={setAttachError}
+          placeholder={
+            selectedNews
+              ? "Pregunta, debate o adjunta imágenes/PDFs sobre esta noticia…"
+              : "Pregunta o adjunta documentos sobre el pulso del día…"
+          }
+        />
+      </div>
     </div>
   );
 }

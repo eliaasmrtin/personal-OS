@@ -14,6 +14,7 @@ import {
   type AIMessage,
 } from "@/lib/ai";
 import { tryHandleWorkspaceDataTool, WORKSPACE_DATA_TOOLS } from "@/lib/ai-action-tools";
+import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import type {
   CalendarEventInput,
@@ -287,8 +288,29 @@ export async function POST(req: Request) {
     }
   }
 
-  if (messages.length === 0) {
+  const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+  if (messages.length === 0 && !hasAttachments) {
     return NextResponse.json({ error: "Falta la consulta para la IA." }, { status: 400 });
+  }
+  if (messages.length === 0 && hasAttachments) {
+    messages.push({ role: "user", content: "Analiza los archivos adjuntos." });
+  } else {
+    const last = messages.at(-1);
+    if (last && last.role === "user" && !last.content.trim() && hasAttachments) {
+      messages[messages.length - 1] = {
+        role: "user",
+        content: "Analiza los archivos adjuntos.",
+      };
+    }
+  }
+
+  let resolvedAttachments: Awaited<ReturnType<typeof resolveIncomingAttachments>>;
+  try {
+    resolvedAttachments = await resolveIncomingAttachments(req, body.attachments);
+  } catch (err) {
+    const status = err instanceof AttachmentResolveError ? err.status : 400;
+    const msg = err instanceof Error ? err.message : "No se pudieron procesar los adjuntos.";
+    return NextResponse.json({ error: msg }, { status });
   }
 
   const contextBlocks = [
@@ -310,11 +332,15 @@ export async function POST(req: Request) {
   } else if (!enableTools && memoryReadonlyBlock) {
     contextBlocks.push(memoryReadonlyBlock);
   }
+  if (resolvedAttachments.textContextBlocks.length > 0) {
+    contextBlocks.push(...resolvedAttachments.textContextBlocks);
+  }
 
   const stream = toNDJSONStream(
     provider.streamEvents({
       system: contextBlocks.join("\n\n"),
       messages,
+      attachments: resolvedAttachments.binaryAttachments,
       reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
       modelId: body.modelId,
       thinkingLevel: body.thinkingLevel,

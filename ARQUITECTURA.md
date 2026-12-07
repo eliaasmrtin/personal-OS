@@ -48,6 +48,7 @@ Personal OS/
 │   ├── globals.css               # Design system (tokens, glass, prose, KaTeX)
 │   ├── page.tsx                # Modo 1 · Morning Briefing (Fase 3, completo)
 │   ├── login/page.tsx            # Pantalla de acceso con contraseña (APP_ACCESS_PASSWORD)
+│   ├── chat/page.tsx             # Copiloto Global transversal (historial, memoria, adjuntos y contexto opcional)
 │   ├── estudio/page.tsx          # Modo 2 · Estudio (Apuntes, PDFs, Carpetas, Flashcards y Exámenes PAU)
 │   ├── flashcards/page.tsx       # Acceso directo dedicado a Flashcards (en menú lateral y TabBar móvil)
 │   ├── economia/page.tsx         # Modo 3 · Economía (Fase 2, completo)
@@ -58,7 +59,8 @@ Personal OS/
 │       │   └── logout/route.ts   # Borra la cookie pos_access
 │       ├── ai/
 │       │   ├── briefing/route.ts # Debate y profundización editorial sobre noticias (Markdown + KaTeX + web)
-│       │   ├── study/route.ts    # Chat de estudio (streaming, apunte + PDF como contexto)
+│       │   ├── chat/route.ts     # Copiloto Global transversal (adjuntos multimodales, web + Python + memoria)
+│       │   ├── study/route.ts    # Chat de estudio (streaming, apunte + PDF + adjuntos como contexto)
 │       │   ├── flashcards/route.ts # Generación automática de flashcards en sintaxis RemNote (apunte o PDF)
 │       │   ├── finance/route.ts  # Analista financiero (patrimonio + cartera + gastos + macro)
 │       │   ├── workspace/route.ts# Asistente Agenda/Correo, resumen bandeja, borradores y parseo eventos
@@ -78,8 +80,9 @@ Personal OS/
 │           ├── search/route.ts   # Búsqueda de acciones, ETFs, fondos e índices
 │           └── chart/route.ts    # Series históricas y métricas (1D–5A)
 ├── components/
-│   ├── shell/                    # AppShell, Sidebar (desktop), TabBar (móvil), AIStatusControl, AIMemoryModal, StorageBadge, SW register
-│   ├── ui/                       # Primitivas: Modal, ModeHeader, ModelSelector, AIMessageExtras…
+│   ├── shell/                    # AppShell, Sidebar (desktop), TabBar (móvil), FileSearchModal (⌘K), AIStatusControl, AIMemoryModal, StorageBadge, SW register
+│   ├── ui/                       # Primitivas: Modal, ModeHeader, ModelSelector, AIMessageExtras, ChatHistoryBar, ChatComposer, ChatMessageAttachments…
+│   ├── chat/                     # GlobalChatWorkspace (Copiloto transversal)
 │   ├── markdown/                 # MarkdownRenderer (GFM + KaTeX)
 │   ├── briefing/                 # BriefingWorkspace, BriefingAIPanel, BriefingSettingsModal, SaveToStudyModal
 │   ├── study/                    # StudyWorkspace (Segmented Control), NoteEditor, PdfViewer, FlashcardsWorkspace, ReviewSession, AIFlashcardsModal, ImageOcclusionModal/View, ExamsWorkspace, ExamModal…
@@ -89,7 +92,7 @@ Personal OS/
     ├── access-gate.ts            # Token HMAC-SHA256, comparación en tiempo constante y validación de cookie
     ├── types.ts                  # Modelos de dominio (Briefing + Estudio + Economía + Agenda + AIStreamEvent)
     ├── storage.ts                # Interfaz Repository + selección Supabase/Local
-    ├── storage-local.ts          # Implementación IndexedDB (v7: estudio + carpetas + flashcards/imágenes + exámenes + economía + briefing + memoria IA)
+    ├── storage-local.ts          # Implementación IndexedDB (v8: estudio + carpetas + flashcards/imágenes + exámenes + economía + briefing + memoria/chats/adjuntos IA)
     ├── storage-supabase.ts       # Implementación Supabase (Postgres + Storage)
     ├── supabase-client.ts        # Cliente Supabase (solo si hay env vars)
     ├── folder-import.ts          # Importación recursiva de carpetas (.md, .txt, .pdf) por selector o drag & drop
@@ -109,10 +112,14 @@ Personal OS/
     ├── google-demo.ts            # Datos de ejemplo realistas para Calendario y Gmail
     ├── agenda-prompts.ts         # Prompts de triaje bandeja, borradores, parseo de eventos y chat
     ├── ai.ts                     # Orquestador multi-proveedor con catálogo seleccionable, Vertex AI y fallback automático
+    ├── ai-attachments.ts         # Compresión/miniaturas de imágenes, lectura texto y offload > 2,5 MB a Storage
+    ├── ai-attachments-server.ts  # Resolución segura de adjuntos en servidor (inline o descarga autenticada desde ai-attachments)
     ├── ai-client.ts              # Lector NDJSON en cliente + contexto de sesión/memoria y guardado sin duplicados
     ├── ai-memory.ts              # Categorías de memoria persistente, formateo de prompt y parser de etiquetas [[MEMORY:...]]
     ├── ai-memory-server.ts       # Carga segura de recuerdos activos en servidor (Supabase Bearer o cliente saneado)
     ├── ai-preferences.ts         # Hook/persistencia de modelo preferido y nivel de razonamiento (low/medium/high)
+    ├── use-persistent-chat.ts    # Hook de conversaciones persistentes por módulo y títulos autogenerados
+    ├── global-chat-prompts.ts    # System prompt y tarjetas iniciales del Copiloto Global
     ├── ai-web-tools.ts           # Búsqueda web (News/Wiki/arXiv/Yahoo), lectura URL y mercado
     ├── ai-action-tools.ts        # Herramientas híbridas (Estudio y Economía)
     ├── ai-providers/gemini.ts    # Proveedor Gemini (@google/genai, PDF nativo, tools + Python + thinking)
@@ -210,9 +217,9 @@ erDiagram
   }
 ```
 
-- En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` (`<user_id>/<subject_id>/<pdf_id>.pdf`) y bucket privado `flashcard-images` (`<user_id>/<subject_id>/<image_id>.<ext>`). Incluye `study_folders` (carpetas anidadas dentro de asignaturas), `flashcards` (con `image_occlusion jsonb`), `flashcard_reviews`, `study_stats`, `exams` y `ai_memories` (memoria persistente categorizada con RLS estricto). Ver `supabase/schema.sql`.
-- En **local**: base IndexedDB `personal-os` (v7) con stores `subjects`, `study_folders`, `notes`, `pdfs`, `pdf_blobs`,
-  `accounts`, `portfolio_positions`, `transactions`, `daily_briefings`, `briefing_preferences`, `flashcards`, `flashcard_reviews`, `study_stats`, `flashcard_images`, `exams` y `ai_memories`.
+- En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` (`<user_id>/<subject_id>/<pdf_id>.pdf`), bucket privado `flashcard-images` (`<user_id>/<subject_id>/<image_id>.<ext>`) y bucket privado `ai-attachments` (`<user_id>/<conversation_id>/<file_id>.<ext>`). Incluye `study_folders` (carpetas anidadas dentro de asignaturas), `flashcards` (con `image_occlusion jsonb`), `flashcard_reviews`, `study_stats`, `exams`, `ai_memories`, `ai_conversations` y `ai_messages` con RLS estricto. Ver `supabase/schema.sql`.
+- En **local**: base IndexedDB `personal-os` (v8) con stores `subjects`, `study_folders`, `notes`, `pdfs`, `pdf_blobs`,
+  `accounts`, `portfolio_positions`, `transactions`, `daily_briefings`, `briefing_preferences`, `flashcards`, `flashcard_reviews`, `study_stats`, `flashcard_images`, `exams`, `ai_memories`, `ai_conversations`, `ai_messages` y `ai_attachment_blobs`.
 
 ### Interfaz del repositorio (`lib/storage.ts`)
 
@@ -283,6 +290,16 @@ interface Repository {
   createMemory(input: AIMemoryInput): Promise<AIMemory>;
   updateMemory(id: string, patch: AIMemoryPatch): Promise<AIMemory>;
   deleteMemory(id: string): Promise<void>;
+
+  // Fase 6B · Historial de chats persistente y adjuntos
+  listConversations(module?: AIConversationModule, limit?: number): Promise<AIConversation[]>;
+  createConversation(input: AIConversationInput): Promise<AIConversation>;
+  updateConversation(id: string, patch: AIConversationPatch): Promise<AIConversation>;
+  deleteConversation(id: string): Promise<void>;
+  listMessages(conversationId: string): Promise<AIMessageRecord[]>;
+  addMessage(input: AIMessageInput): Promise<AIMessageRecord>;
+  uploadChatAttachment(file: File | Blob, fileName: string, conversationId?: string | null): Promise<{ storagePath: string; mimeType: string; size: number }>;
+  getChatAttachmentUrl(storagePath: string): Promise<string>;
 }
 ```
 
@@ -305,7 +322,7 @@ interface AIProvider {
 interface AIChatRequest {
   system?: string;
   messages: { role: "user" | "assistant"; content: string }[];
-  attachments?: { kind: "pdf"; name: string; mimeType: string; base64: string }[];
+  attachments?: { kind: "pdf" | "image"; name: string; mimeType: string; base64: string }[];
   reasoning?: "fast" | "deep";
   modelId?: string;
   thinkingLevel?: "low" | "medium" | "high";
@@ -367,3 +384,5 @@ sequenceDiagram
 - **Agenda y Correo (F4 — implementado)**: OAuth 2.0 Google con cookies `httpOnly` cifradas AES-256-GCM (`/api/google/*`), `lib/google-auth.ts`, `lib/google-api.ts`, Modo Demo elegante (`lib/google-demo.ts`), vistas Agenda/Semana/Mes, creación rápida y por texto natural IA, bandeja Gmail limpia con resumen ejecutivo 30 s y borradores IA (`/api/ai/workspace`), y tarjeta en tiempo real en Morning Briefing.
 - **Flashcards estilo RemNote + FSRS (F5A — implementado)**: Segmented Control en Modo Estudio (*Apuntes y PDFs* · *Flashcards* · *Exámenes y PAU*), parser matemático `lib/remnote-parser.ts` (`>>`, `<<`, `<>`, `::`, `;;`, `>>>`/`<<<`/`<->`/`:::`, `{{...}}`/`{{c1::...}}` con LaTeX), sincronización automática Apunte ↔ Flashcards conservando historial FSRS (`source_hash`), algoritmo FSRS-5 en `lib/fsrs.ts`, sesión de repaso en Modo Enfoque con atajos de teclado (`Espacio`/`Enter`, `1`–`4`), generador automático IA (`/api/ai/flashcards`) para apuntes y PDFs, y tablas `flashcards`, `flashcard_reviews` y `study_stats` en Supabase + IndexedDB v4.
 - **Oclusión de Imágenes + Gestor de Exámenes y PAU (F5B — implementado)**: Editor interactivo de Oclusión de Imágenes (`ImageOcclusionModal`, `ImageOcclusionView`) con subida/drag & drop/`Ctrl+V`, cajas numeradas redimensionables/agrupables, modos *"Ocultar todas y preguntar una"* / *"Ocultar solo objetivo"* y bucket privado `flashcard-images` (+ IndexedDB `flashcard_images`); Gestor de Exámenes (`ExamsWorkspace`, `ExamModal`) para **Clase** y **PAU** con sincronización opcional a Google Calendar (`/api/google/calendar`), planificador automático (`lib/exam-scheduler.ts`) con diagnóstico FSRS, meta diaria, cola priorizada de repaso, **Centro PAU** unificado con **Simulacro PAU Mixto**, y conexión en tiempo real con la tarjeta de Estudio en Morning Briefing.
+- **Fase 6A (implementado)**: Selector de modelos Gemini 4 (`Carbon`, `Neon`, `Hydrogen`) + Vertex AI (`GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_CREDENTIALS_JSON`), nivel de razonamiento configurable (`low`/`medium`/`high`) y memoria persistente `ai_memories` con detección automática `[[MEMORY:...]]`.
+- **Fase 6B · Historial de Chats, Adjuntos Multimodales y Copiloto Global (implementado)**: Tablas `ai_conversations` y `ai_messages` + bucket privado `ai-attachments` en Supabase e IndexedDB v8; barra **"+ Nuevo chat" / "Historial"** (`ChatHistoryBar`) en todos los módulos con título autogenerado, renombrado y borrado; compositor multimodal (`ChatComposer`) con botón clip, pegado `Ctrl+V`, drag & drop, compresión automática de imágenes en navegador y subida previa a Storage para archivos > 2,5 MB (`lib/ai-attachments.ts` y `lib/ai-attachments-server.ts`); y nuevo modo **Chat Global** (`/chat` + `/api/ai/chat`) accesible desde Sidebar, TabBar móvil y `Cmd/Ctrl + K` con toggles opcionales de contexto (Apuntes, Exámenes, Portfolio).

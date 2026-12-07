@@ -8,9 +8,15 @@
 import type {
   Account,
   AccountInput,
+  AIConversation,
+  AIConversationInput,
+  AIConversationModule,
+  AIConversationPatch,
   AIMemory,
   AIMemoryInput,
   AIMemoryPatch,
+  AIMessageInput,
+  AIMessageRecord,
   BriefingPreferences,
   BriefingPreferencesInput,
   DailyBriefing,
@@ -128,12 +134,28 @@ export interface Repository {
   createMemory(input: AIMemoryInput): Promise<AIMemory>;
   updateMemory(id: string, patch: AIMemoryPatch): Promise<AIMemory>;
   deleteMemory(id: string): Promise<void>;
+
+  // Fase 6B · Historial de chats persistente y adjuntos
+  listConversations(module?: AIConversationModule, limit?: number): Promise<AIConversation[]>;
+  createConversation(input: AIConversationInput): Promise<AIConversation>;
+  updateConversation(id: string, patch: AIConversationPatch): Promise<AIConversation>;
+  deleteConversation(id: string): Promise<void>;
+  listMessages(conversationId: string): Promise<AIMessageRecord[]>;
+  addMessage(input: AIMessageInput): Promise<AIMessageRecord>;
+  uploadChatAttachment(
+    file: File | Blob,
+    fileName: string,
+    conversationId?: string | null,
+  ): Promise<{ storagePath: string; mimeType: string; size: number }>;
+  getChatAttachmentUrl(storagePath: string): Promise<string>;
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
 /** Límite seguro de PDF sin codificar (~4,0 MB en base64) bajo el tope de 4,5 MB en funciones Vercel. */
 export const MAX_AI_PDF_BYTES = 3 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+export const MAX_CHAT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const STORAGE_OFFLOAD_THRESHOLD_BYTES = Math.floor(2.5 * 1024 * 1024);
 
 export function isSupabaseConfigured(): boolean {
   return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);

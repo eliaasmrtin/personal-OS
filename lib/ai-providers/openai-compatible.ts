@@ -103,7 +103,7 @@ export class OpenAICompatibleProvider implements AIProvider {
     if (req.attachments && req.attachments.length > 0) {
       const names = req.attachments.map((a) => `"${a.name}"`).join(", ");
       sysParts.push(
-        `Nota de compatibilidad: el usuario adjuntó un archivo PDF (${names}), pero este proveedor de respaldo (${this.label}) no admite lectura binaria directa de PDFs; usa el contexto textual disponible del apunte y pregunta si necesita copiar fragmentos clave.`,
+        `Nota de compatibilidad: el usuario adjuntó archivos multimedia/PDF (${names}), pero este proveedor de respaldo (${this.label}) no admite lectura binaria directa de imágenes o PDFs; usa el contexto textual disponible y pide al usuario detalles si es necesario.`,
       );
     }
     if (req.responseSchema) {

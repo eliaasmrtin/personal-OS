@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAIProvider, sanitizeAIErrorMessage, toNDJSONStream, type AIMessage } from "@/lib/ai";
+import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import {
   MARKET_LOOKUP_TOOL_DEFINITION,
@@ -48,8 +49,29 @@ export async function POST(req: Request) {
     .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
     .map((m) => ({ role: m.role, content: m.content }));
 
-  if (messages.length === 0 && !body.action) {
+  const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+  if (messages.length === 0 && !body.action && !hasAttachments) {
     return NextResponse.json({ error: "Falta el mensaje para la IA." }, { status: 400 });
+  }
+  if (messages.length === 0 && hasAttachments) {
+    messages.push({ role: "user", content: "Analiza los archivos adjuntos." });
+  } else {
+    const last = messages.at(-1);
+    if (last && last.role === "user" && !last.content.trim() && hasAttachments) {
+      messages[messages.length - 1] = {
+        role: "user",
+        content: "Analiza los archivos adjuntos.",
+      };
+    }
+  }
+
+  let resolvedAttachments: Awaited<ReturnType<typeof resolveIncomingAttachments>>;
+  try {
+    resolvedAttachments = await resolveIncomingAttachments(req, body.attachments);
+  } catch (err) {
+    const status = err instanceof AttachmentResolveError ? err.status : 400;
+    const msg = err instanceof Error ? err.message : "No se pudieron procesar los adjuntos.";
+    return NextResponse.json({ error: msg }, { status });
   }
 
   const contextBlocks: string[] = [
@@ -100,11 +122,15 @@ export async function POST(req: Request) {
   if (memoryBlock) {
     contextBlocks.push(memoryBlock);
   }
+  if (resolvedAttachments.textContextBlocks.length > 0) {
+    contextBlocks.push(...resolvedAttachments.textContextBlocks);
+  }
 
   const stream = toNDJSONStream(
     provider.streamEvents({
       system: contextBlocks.join("\n\n"),
       messages,
+      attachments: resolvedAttachments.binaryAttachments,
       reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
       modelId: body.modelId,
       thinkingLevel: body.thinkingLevel,

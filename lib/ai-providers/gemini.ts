@@ -35,6 +35,7 @@ type InteractionTool = NonNullable<InteractionsCreateParam["tools"]>[number];
 type UserStepContent = Array<
   | { type: "text"; text: string }
   | { type: "document"; data: string; mime_type: "application/pdf" }
+  | { type: "image"; data: string; mime_type: string }
 >;
 
 export function parseVertexCredentials(): Record<string, unknown> | null {
@@ -156,8 +157,13 @@ export class GeminiProvider implements AIProvider {
 
     const content: UserStepContent = [];
     for (const att of req.attachments ?? []) {
-      content.push({ type: "text", text: `Documento adjunto: ${att.name}` });
-      content.push({ type: "document", data: att.base64, mime_type: att.mimeType });
+      if (att.kind === "image") {
+        content.push({ type: "text", text: `Imagen adjunta: ${att.name}` });
+        content.push({ type: "image", data: att.base64, mime_type: att.mimeType });
+      } else {
+        content.push({ type: "text", text: `Documento adjunto: ${att.name}` });
+        content.push({ type: "document", data: att.base64, mime_type: "application/pdf" });
+      }
     }
     content.push({ type: "text", text: parts.join("\n\n") });
     return content;

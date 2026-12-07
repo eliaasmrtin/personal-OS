@@ -10,6 +10,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Sparkles,
   Sunrise,
   Wallet,
 } from "lucide-react";
@@ -24,6 +25,7 @@ import { StorageBadge } from "./StorageBadge";
 
 const NAV_ITEMS = [
   { href: "/", label: "Briefing", short: "Briefing", Icon: Sunrise },
+  { href: "/chat", label: "Chat Global", short: "Chat", Icon: Sparkles },
   { href: "/estudio", label: "Estudio", short: "Estudio", Icon: GraduationCap },
   { href: "/flashcards", label: "Flashcards", short: "Cards", Icon: Layers },
   { href: "/economia", label: "Economía", short: "Economía", Icon: Wallet },
@@ -233,7 +235,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           aria-label="Navegación móvil"
           className="md:hidden shrink-0 z-40 glass border-t border-white/[0.08] pb-safe px-safe"
         >
-          <div className="grid grid-cols-6 h-14">
+          <div className="grid grid-cols-7 h-14">
             {NAV_ITEMS.map(({ href, short, Icon }) => {
               const active = isActive(href);
               return (
@@ -241,11 +243,11 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   key={href}
                   href={href}
                   className={cn(
-                    "flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium transition-colors",
+                    "flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors",
                     active ? "text-accent" : "text-label-3 active:text-label-2",
                   )}
                 >
-                  <Icon className="w-5 h-5" strokeWidth={active ? 2.1 : 1.7} />
+                  <Icon className="w-[18px] h-[18px]" strokeWidth={active ? 2.1 : 1.7} />
                   <span>{short}</span>
                 </Link>
               );

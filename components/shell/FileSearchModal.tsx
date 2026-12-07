@@ -9,9 +9,11 @@ import {
   Folder,
   LoaderCircle,
   Search,
+  Sparkles,
   StickyNote,
   X,
 } from "lucide-react";
+import { GLOBAL_CHAT_QUERY_EVENT } from "@/components/chat/GlobalChatWorkspace";
 import { SubjectIcon } from "@/components/study/subject-catalog";
 import {
   dispatchOpenStudyFile,
@@ -321,6 +323,46 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
 
         {/* Lista de resultados */}
         <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5">
+          {/* Acceso rápido al Chat Global */}
+          <button
+            type="button"
+            onClick={() => {
+              const trimmed = query.trim();
+              const targetUrl = trimmed
+                ? `/chat?q=${encodeURIComponent(trimmed)}`
+                : "/chat";
+              onClose();
+              if (pathname === "/chat" || pathname.startsWith("/chat/")) {
+                window.history.replaceState(null, "", targetUrl);
+                if (trimmed) {
+                  window.dispatchEvent(
+                    new CustomEvent(GLOBAL_CHAT_QUERY_EVENT, { detail: { query: trimmed } }),
+                  );
+                }
+              } else {
+                router.push(targetUrl);
+              }
+            }}
+            className="w-full flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left bg-accent/[0.08] hover:bg-accent/[0.15] border border-accent/25 transition-colors mb-1.5"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-accent/20 text-accent flex items-center justify-center shrink-0">
+                <Sparkles className="w-3.5 h-3.5" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-label truncate">
+                  {query.trim()
+                    ? `Preguntar en Chat Global: «${query.trim()}»`
+                    : "Abrir Chat Global (Copiloto IA)"}
+                </div>
+                <div className="text-[11px] text-label-3 truncate">
+                  Memoria persistente, modelos elegidos y contexto opcional
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-3.5 h-3.5 text-accent shrink-0" />
+          </button>
+
           {errorMsg ? (
             <div className="py-10 px-4 text-center text-[13px] text-sys-red">{errorMsg}</div>
           ) : loading && subjects.length === 0 ? (

@@ -544,6 +544,92 @@ drop policy if exists "ai_memories_owner" on public.ai_memories;
 create policy "ai_memories_owner" on public.ai_memories
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+-- =============================================================================
+-- Fase 6B · Historial de Chats Persistente y Adjuntos Multimodales
+-- =============================================================================
+
+create table if not exists public.ai_conversations (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  module      text not null check (module in ('global', 'estudio', 'economia', 'briefing', 'agenda')),
+  context_id  text,
+  title       text not null default 'Nueva conversación' check (char_length(title) between 1 and 200),
+  model_id    text,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+create index if not exists ai_conversations_user_module_idx
+  on public.ai_conversations (user_id, module, updated_at desc);
+
+drop trigger if exists ai_conversations_updated_at on public.ai_conversations;
+create trigger ai_conversations_updated_at
+  before update on public.ai_conversations
+  for each row execute function public.set_updated_at();
+
+create table if not exists public.ai_messages (
+  id              uuid primary key default gen_random_uuid(),
+  conversation_id uuid not null references public.ai_conversations (id) on delete cascade,
+  user_id         uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  role            text not null check (role in ('user', 'assistant')),
+  content         text not null default '',
+  attachments     jsonb not null default '[]'::jsonb,
+  model_used      text,
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists ai_messages_conv_created_idx
+  on public.ai_messages (conversation_id, created_at asc);
+
+alter table public.ai_conversations enable row level security;
+alter table public.ai_messages      enable row level security;
+
+drop policy if exists "ai_conversations_owner" on public.ai_conversations;
+create policy "ai_conversations_owner" on public.ai_conversations
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "ai_messages_owner" on public.ai_messages;
+create policy "ai_messages_owner" on public.ai_messages
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Storage: bucket privado "ai-attachments" con ruta <user_id>/<conversation_id>/<file_id>.<ext>
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'ai-attachments',
+  'ai-attachments',
+  false,
+  26214400,
+  array[
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'image/gif',
+    'application/pdf',
+    'text/plain',
+    'text/markdown',
+    'text/csv'
+  ]
+)
+on conflict (id) do nothing;
+
+drop policy if exists "ai_attachments_select_own" on storage.objects;
+create policy "ai_attachments_select_own" on storage.objects
+  for select using (bucket_id = 'ai-attachments' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "ai_attachments_insert_own" on storage.objects;
+create policy "ai_attachments_insert_own" on storage.objects
+  for insert with check (bucket_id = 'ai-attachments' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "ai_attachments_update_own" on storage.objects;
+create policy "ai_attachments_update_own" on storage.objects
+  for update
+  using (bucket_id = 'ai-attachments' and (storage.foldername(name))[1] = auth.uid()::text)
+  with check (bucket_id = 'ai-attachments' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "ai_attachments_delete_own" on storage.objects;
+create policy "ai_attachments_delete_own" on storage.objects
+  for delete using (bucket_id = 'ai-attachments' and (storage.foldername(name))[1] = auth.uid()::text);
+
 -- -----------------------------------------------------------------------------
 -- Permisos explícitos para roles de PostgREST (proyectos Supabase con grants restringidos)
 -- -----------------------------------------------------------------------------
@@ -564,6 +650,8 @@ grant select, insert, update, delete on table
   public.exams,
   public.push_subscriptions,
   public.notification_preferences,
-  public.ai_memories
+  public.ai_memories,
+  public.ai_conversations,
+  public.ai_messages
   to authenticated, service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;

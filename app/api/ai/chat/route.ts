@@ -1,0 +1,127 @@
+import { NextResponse } from "next/server";
+import { getAIProvider, sanitizeAIErrorMessage, toNDJSONStream, type AIMessage } from "@/lib/ai";
+import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
+import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
+import {
+  MARKET_LOOKUP_TOOL_DEFINITION,
+  tryHandleWebTool,
+  WEB_TOOL_DEFINITIONS,
+} from "@/lib/ai-web-tools";
+import { GLOBAL_CHAT_SYSTEM_PROMPT } from "@/lib/global-chat-prompts";
+import type { GlobalAIRequestBody } from "@/lib/types";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const MAX_CONTEXT_CHARS = 40_000;
+
+export async function POST(req: Request) {
+  let provider;
+  try {
+    provider = getAIProvider();
+  } catch (err) {
+    return NextResponse.json(
+      { error: sanitizeAIErrorMessage(err) || "Proveedor de IA no disponible." },
+      { status: 500 },
+    );
+  }
+
+  if (!provider.isConfigured()) {
+    return NextResponse.json(
+      {
+        error:
+          "Configura al menos un proveedor de IA en .env.local (GEMINI_API_KEY, GOOGLE_CLOUD_PROJECT, OPENROUTER_API_KEY, GROQ_API_KEY u OLLAMA_BASE_URL).",
+      },
+      { status: 503 },
+    );
+  }
+
+  let body: GlobalAIRequestBody;
+  try {
+    body = (await req.json()) as GlobalAIRequestBody;
+  } catch {
+    return NextResponse.json({ error: "Cuerpo JSON inválido." }, { status: 400 });
+  }
+
+  const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+  const messages: AIMessage[] = rawMessages
+    .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+  if (messages.length === 0 && !hasAttachments) {
+    return NextResponse.json({ error: "Falta el mensaje para el asistente." }, { status: 400 });
+  }
+  if (messages.length === 0 && hasAttachments) {
+    messages.push({ role: "user", content: "Analiza los archivos adjuntos." });
+  } else {
+    const last = messages.at(-1);
+    if (last && last.role === "user" && !last.content.trim() && hasAttachments) {
+      messages[messages.length - 1] = {
+        role: "user",
+        content: "Analiza los archivos adjuntos.",
+      };
+    }
+  }
+
+  let resolvedAttachments: Awaited<ReturnType<typeof resolveIncomingAttachments>>;
+  try {
+    resolvedAttachments = await resolveIncomingAttachments(req, body.attachments);
+  } catch (err) {
+    const status = err instanceof AttachmentResolveError ? err.status : 400;
+    const msg = err instanceof Error ? err.message : "No se pudieron procesar los adjuntos.";
+    return NextResponse.json({ error: msg }, { status });
+  }
+
+  const contextBlocks: string[] = [
+    GLOBAL_CHAT_SYSTEM_PROMPT,
+    `Fecha actual: ${new Date().toISOString().slice(0, 10)}`,
+  ];
+
+  if (typeof body.contextSummary === "string" && body.contextSummary.trim()) {
+    const rawCtx = body.contextSummary.trim();
+    const truncated =
+      rawCtx.length > MAX_CONTEXT_CHARS
+        ? `${rawCtx.slice(0, MAX_CONTEXT_CHARS)}\n\n[... contexto truncado por longitud ...]`
+        : rawCtx;
+    contextBlocks.push(`<contexto_personal_os>\n${truncated}\n</contexto_personal_os>`);
+  }
+
+  if (resolvedAttachments.textContextBlocks.length > 0) {
+    contextBlocks.push(...resolvedAttachments.textContextBlocks);
+  }
+
+  const memories = await loadUserMemoriesForRequest(req, body.memories);
+  const memoryBlock = buildMemorySystemBlock(memories, true);
+  if (memoryBlock) {
+    contextBlocks.push(memoryBlock);
+  }
+
+  const tools = [...WEB_TOOL_DEFINITIONS, MARKET_LOOKUP_TOOL_DEFINITION];
+
+  const stream = toNDJSONStream(
+    provider.streamEvents({
+      system: contextBlocks.join("\n\n"),
+      messages,
+      attachments: resolvedAttachments.binaryAttachments,
+      reasoning: body.reasoning ?? (body.thinkingLevel === "high" ? "deep" : "fast"),
+      modelId: body.modelId,
+      thinkingLevel: body.thinkingLevel,
+      enableCodeExecution: true,
+      tools,
+      onToolCall: async (call) => {
+        const webRes = await tryHandleWebTool(call.name, call.arguments);
+        if (webRes) return webRes;
+        return { result: { error: `Herramienta desconocida: ${call.name}` } };
+      },
+      signal: req.signal,
+    }),
+  );
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+    },
+  });
+}

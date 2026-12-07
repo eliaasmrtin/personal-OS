@@ -120,6 +120,88 @@ export interface ChatActionItem {
   canUndo?: boolean;
 }
 
+export type AIConversationModule = "global" | "estudio" | "economia" | "briefing" | "agenda";
+
+export type ChatAttachmentKind = "image" | "pdf" | "text";
+
+export interface ChatAttachmentMeta {
+  id: string;
+  kind: ChatAttachmentKind;
+  name: string;
+  mimeType: string;
+  size: number;
+  storagePath?: string;
+  previewDataUrl?: string;
+  textPreview?: string;
+}
+
+export interface AIIncomingAttachment {
+  name: string;
+  mimeType: string;
+  kind: ChatAttachmentKind;
+  size?: number;
+  base64?: string;
+  textContent?: string;
+  storagePath?: string;
+}
+
+export interface AIConversation {
+  id: string;
+  module: AIConversationModule;
+  contextId: string | null;
+  title: string;
+  modelId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AIConversationInput {
+  module: AIConversationModule;
+  contextId?: string | null;
+  title?: string;
+  modelId?: string | null;
+}
+
+export interface AIConversationPatch {
+  title?: string;
+  modelId?: string | null;
+  contextId?: string | null;
+}
+
+export interface AIMessageRecord {
+  id: string;
+  conversationId: string;
+  role: ChatRole;
+  content: string;
+  attachments: ChatAttachmentMeta[];
+  modelUsed: string | null;
+  createdAt: string;
+}
+
+export interface AIMessageInput {
+  conversationId: string;
+  role: ChatRole;
+  content: string;
+  attachments?: ChatAttachmentMeta[];
+  modelUsed?: string | null;
+}
+
+export interface GlobalChatContextToggles {
+  includeNotes: boolean;
+  includeExams: boolean;
+  includePortfolio: boolean;
+}
+
+export interface GlobalAIRequestBody {
+  messages: { role: ChatRole; content: string }[];
+  attachments?: AIIncomingAttachment[];
+  contextSummary?: string;
+  reasoning?: AIReasoningMode;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
+  memories?: AIMemoryContextItem[];
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
@@ -132,6 +214,9 @@ export interface ChatMessage {
   statusLabel?: string;
   modelMeta?: AIMessageModelMeta;
   savedMemories?: AIMemoryContextItem[];
+  attachments?: ChatAttachmentMeta[];
+  createdAt?: string;
+  modelUsed?: string | null;
 }
 
 export type StudyAction = "summarize" | "explain_formula" | "exam_questions" | "improve_latex";
@@ -143,6 +228,7 @@ export interface StudyRequestBody {
   selection?: string;
   note?: { title: string; content: string } | null;
   pdf?: { name: string; base64: string } | null;
+  attachments?: AIIncomingAttachment[];
   subjectName?: string;
   reasoning?: AIReasoningMode;
   modelId?: string;
@@ -252,6 +338,7 @@ export interface FinanceAIRequestBody {
   messages: { role: ChatRole; content: string }[];
   action?: FinanceAction;
   summary: string;
+  attachments?: AIIncomingAttachment[];
   reasoning?: AIReasoningMode;
   modelId?: string;
   thinkingLevel?: AIThinkingLevel;
@@ -624,6 +711,7 @@ export interface BriefingAIRequestBody {
   newsItem?: BriefingNewsItem | null;
   allItems?: BriefingNewsItem[];
   executiveSummary?: string;
+  attachments?: AIIncomingAttachment[];
   reasoning?: AIReasoningMode;
   modelId?: string;
   thinkingLevel?: AIThinkingLevel;
@@ -714,6 +802,7 @@ export interface WorkspaceAIRequestBody {
   replyInstruction?: string;
   naturalText?: string;
   timeZone?: string;
+  attachments?: AIIncomingAttachment[];
   reasoning?: AIReasoningMode;
   modelId?: string;
   thinkingLevel?: AIThinkingLevel;
