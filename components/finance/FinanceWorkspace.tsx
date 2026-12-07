@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
+import { ResizableAside } from "@/components/ui/ResizablePanel";
 import {
   ASSET_CATEGORY_MAP,
   buildFullFinanceCsv,
@@ -748,13 +749,20 @@ export function FinanceWorkspace() {
 
         {/* Panel Analista IA (escritorio) */}
         {rightOpen && (
-          <aside className="hidden md:block w-84 lg:w-[360px] shrink-0 border-l border-white/[0.07] h-full min-h-0">
+          <ResizableAside
+            side="right"
+            storageKey="pos:width:finance-ai"
+            defaultWidth={360}
+            minWidth={280}
+            maxWidth={680}
+            ariaLabel="Redimensionar panel de analista IA"
+          >
             <FinanceAIPanel
               financialSummary={financialSummary}
               onExecuteAction={handleExecuteFinanceAction}
               onClose={() => setRightOpen(false)}
             />
-          </aside>
+          </ResizableAside>
         )}
 
         {/* Drawer Analista IA (móvil) */}

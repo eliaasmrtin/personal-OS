@@ -13,6 +13,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ResizeHandle, useResizableWidth } from "@/components/ui/ResizablePanel";
 import { FocusProvider, useFocusMode } from "./FocusContext";
 import { AIStatusControl } from "./AIStatusControl";
 import { StorageBadge } from "./StorageBadge";
@@ -49,6 +50,12 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { focusMode } = useFocusMode();
   const collapsed = useSyncExternalStore(subscribeCollapsed, getCollapsedSnapshot, () => false);
+  const { width, isDragging, getHandleProps } = useResizableWidth({
+    storageKey: "pos:width:app-nav",
+    defaultWidth: 224,
+    minWidth: 176,
+    maxWidth: 340,
+  });
 
   if (pathname === "/login" || pathname.startsWith("/login/")) {
     return (
@@ -75,9 +82,10 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       {/* Barra lateral izquierda (escritorio) */}
       {!focusMode && (
         <aside
+          style={{ width: collapsed ? "60px" : `${width}px` }}
           className={cn(
-            "hidden md:flex flex-col shrink-0 bg-canvas border-r border-white/[0.08] transition-[width] duration-200 ease-out select-none pt-safe pb-safe",
-            collapsed ? "w-[60px]" : "w-56",
+            "hidden md:flex flex-col shrink-0 relative bg-canvas border-r border-white/[0.08] select-none pt-safe pb-safe",
+            !isDragging && "transition-[width] duration-200 ease-out",
           )}
         >
           {/* Marca + colapsar */}
@@ -147,6 +155,15 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             <AIStatusControl variant="sidebar" collapsed={collapsed} />
             <StorageBadge collapsed={collapsed} />
           </div>
+
+          {!collapsed && (
+            <ResizeHandle
+              side="left"
+              isDragging={isDragging}
+              ariaLabel="Redimensionar barra lateral"
+              {...getHandleProps("left")}
+            />
+          )}
         </aside>
       )}
 

@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { AGENDA_DEMO_KEY } from "@/components/agenda/AgendaWorkspace";
 import { Money, usePrivacyMode } from "@/components/finance/PrivacyValue";
+import { ResizableAside } from "@/components/ui/ResizablePanel";
 import { BRIEFING_CATEGORY_MAP, DEFAULT_BRIEFING_PREFERENCES } from "@/lib/briefing-catalog";
 import { formatExamCountdown, getDaysUntilExam } from "@/lib/exam-scheduler";
 import { formatPct } from "@/lib/finance-catalog";
@@ -882,7 +883,14 @@ export function BriefingWorkspace() {
 
         {/* Panel lateral IA (escritorio) */}
         {rightOpen && (
-          <aside className="hidden md:block w-84 lg:w-[360px] shrink-0 border-l border-white/[0.07] h-full min-h-0">
+          <ResizableAside
+            side="right"
+            storageKey="pos:width:briefing-ai"
+            defaultWidth={360}
+            minWidth={280}
+            maxWidth={680}
+            ariaLabel="Redimensionar panel de IA"
+          >
             <BriefingAIPanel
               selectedNews={selectedNews}
               allItems={items}
@@ -893,7 +901,7 @@ export function BriefingWorkspace() {
               }
               onClose={() => setRightOpen(false)}
             />
-          </aside>
+          </ResizableAside>
         )}
 
         {/* Drawer IA (móvil) */}

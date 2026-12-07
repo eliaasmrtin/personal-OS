@@ -112,6 +112,7 @@ export function SubjectSidebar({
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mdFileInputRef = useRef<HTMLInputElement>(null);
   const folderPdfInputRef = useRef<HTMLInputElement>(null);
   const pdfTargetFolderRef = useRef<string | null>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -617,7 +618,7 @@ export function SubjectSidebar({
                   setExpandedIds((prev) => new Set(prev).add(folder.id));
                   folderPdfInputRef.current?.click();
                 }}
-                title="Subir PDF en esta carpeta"
+                title="Subir PDF o .md en esta carpeta"
                 className="p-1 rounded text-label-3 hover:text-label hover:bg-white/[0.08]"
               >
                 <FileUp className="w-3 h-3" />
@@ -691,7 +692,7 @@ export function SubjectSidebar({
             {folderPdfs.map((p) => renderPdfRow(p))}
             {count === 0 && (
               <div className="px-2 py-1 text-[11px] text-label-3 italic">
-                Carpeta vacía · suelta aquí apuntes o PDFs
+                Carpeta vacía · suelta aquí .md o PDFs
               </div>
             )}
           </div>
@@ -818,16 +819,39 @@ export function SubjectSidebar({
         }}
       />
 
-      {/* Input oculto para subir PDFs dentro de una carpeta específica */}
+      {/* Input oculto para subir PDFs o archivos .md dentro de una carpeta específica */}
       <input
         ref={folderPdfInputRef}
         type="file"
-        accept="application/pdf,.pdf"
+        accept="application/pdf,.pdf,.md,.markdown,text/markdown,.txt,text/plain"
         multiple
         className="hidden"
         onChange={(e) => {
           if (e.target.files?.length) {
-            onUploadPdfs(e.target.files, pdfTargetFolderRef.current);
+            const files = Array.from(e.target.files);
+            const allPdfs = files.every(
+              (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"),
+            );
+            if (allPdfs) {
+              onUploadPdfs(files, pdfTargetFolderRef.current);
+            } else {
+              void onImportFolder(extractEntriesFromFileList(files), pdfTargetFolderRef.current);
+            }
+          }
+          e.target.value = "";
+        }}
+      />
+
+      {/* Input oculto para importar archivos .md/.txt directamente a la raíz */}
+      <input
+        ref={mdFileInputRef}
+        type="file"
+        accept=".md,.markdown,text/markdown,.txt,text/plain"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            void onImportFolder(extractEntriesFromFileList(e.target.files), null);
           }
           e.target.value = "";
         }}
@@ -931,25 +955,44 @@ export function SubjectSidebar({
                   <StickyNote className="w-3 h-3" />
                   Apuntes ({q ? filteredNotes.length : rootNotes.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => onCreateNote(null)}
-                  title="Nuevo apunte"
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Apunte</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => mdFileInputRef.current?.click()}
+                    disabled={Boolean(importingFolder)}
+                    title="Importar archivos Markdown (.md, .markdown, .txt)"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
+                  >
+                    <FileUp className="w-3.5 h-3.5 text-accent" />
+                    <span>.md</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onCreateNote(null)}
+                    title="Nuevo apunte"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Apunte</span>
+                  </button>
+                </div>
               </div>
 
               {(q ? filteredNotes : rootNotes).length === 0 ? (
-                <p className="text-[12px] text-label-3 px-2 py-2">
-                  {q
-                    ? "Sin resultados."
-                    : folders.length > 0
-                      ? "Sin apuntes sueltos fuera de carpetas."
-                      : "Sin apuntes todavía."}
-                </p>
+                q ? (
+                  <p className="text-[12px] text-label-3 px-2 py-2">Sin resultados.</p>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => mdFileInputRef.current?.click()}
+                    disabled={Boolean(importingFolder)}
+                    className="w-full rounded-xl border border-dashed border-white/[0.1] hover:border-white/[0.2] py-3 px-2 text-center text-[12px] text-label-3 hover:text-label-2 disabled:opacity-50 transition-colors"
+                  >
+                    {folders.length > 0
+                      ? "Importar o arrastrar .md aquí"
+                      : "Arrastra o importa archivos .md aquí"}
+                  </button>
+                )
               ) : (
                 <div className="space-y-1">
                   {(q ? filteredNotes : rootNotes).map((note) =>

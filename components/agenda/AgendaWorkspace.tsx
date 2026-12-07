@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
+import { ResizableAside } from "@/components/ui/ResizablePanel";
 import { createDemoEmails, createDemoEvents } from "@/lib/google-demo";
 import type {
   CalendarEventInput,
@@ -792,7 +793,14 @@ export function AgendaWorkspace() {
 
         {/* Panel lateral IA (escritorio) */}
         {rightOpen && (
-          <aside className="hidden md:block w-84 lg:w-[360px] shrink-0 border-l border-white/[0.07] h-full min-h-0">
+          <ResizableAside
+            side="right"
+            storageKey="pos:width:agenda-ai"
+            defaultWidth={360}
+            minWidth={280}
+            maxWidth={680}
+            ariaLabel="Redimensionar panel de IA"
+          >
             <AgendaAIPanel
               events={activeEvents}
               emails={activeEmails}
@@ -800,7 +808,7 @@ export function AgendaWorkspace() {
               onExecuteAction={handleExecuteWorkspaceAction}
               onClose={() => setRightOpen(false)}
             />
-          </aside>
+          </ResizableAside>
         )}
 
         {/* Drawer IA (móvil) */}

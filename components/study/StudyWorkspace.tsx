@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Cloud,
   FileCheck2,
+  FileUp,
   HardDrive,
   Layers,
   LoaderCircle,
@@ -15,7 +16,12 @@ import {
 } from "lucide-react";
 import { useFocusMode } from "@/components/shell/FocusContext";
 import { Modal } from "@/components/ui/Modal";
-import { classifyImportedEntry, type ImportedFileEntry } from "@/lib/folder-import";
+import { ResizableAside } from "@/components/ui/ResizablePanel";
+import {
+  classifyImportedEntry,
+  extractEntriesFromFileList,
+  type ImportedFileEntry,
+} from "@/lib/folder-import";
 import { isCardDue } from "@/lib/fsrs";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import { ensureSeed } from "@/lib/seed";
@@ -116,6 +122,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
   const [aiPdfId, setAiPdfId] = useState<string | null>(null);
   const [selection, setSelection] = useState("");
   const editorRef = useRef<NoteEditorHandle>(null);
+  const emptyMdInputRef = useRef<HTMLInputElement>(null);
 
   // Al salir del modo estudio, aseguramos desactivar focusMode
   useEffect(() => {
@@ -389,7 +396,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
     const classified = entries.map(classifyImportedEntry);
     const importables = classified.filter((c) => c.kind !== "skipped");
     if (importables.length === 0) {
-      setBannerError("No se encontraron archivos .md, .txt o .pdf en la carpeta seleccionada.");
+      setBannerError("No se encontraron archivos .md, .txt o .pdf compatibles.");
       return;
     }
 
@@ -430,7 +437,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         const folderId = await ensureFolderPath(item.folderSegments);
 
         if (item.kind === "note") {
-          const text = await item.file.text();
+          const text = (await item.file.text()).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
           const note = await repo.createNote(activeSubjectId, {
             title: item.title,
             content: text,
@@ -462,6 +469,13 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
       }
       if (createdPdfs.length > 0) {
         setPdfs((prev) => [...createdPdfs, ...prev]);
+        if (createdNotes.length === 0) {
+          setActivePdfId(createdPdfs[0].id);
+          setAiPdfId(createdPdfs[0].id);
+        }
+      }
+      if (createdNotes.length > 0 || createdPdfs.length > 0) {
+        setMobileDrawer("none");
       }
       await refreshFlashcards(repo);
       const parts = [
@@ -1147,9 +1161,16 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         <div className="flex-1 min-h-0 flex relative overflow-hidden">
           {/* Panel izquierdo (escritorio) */}
           {!focusMode && leftOpen && (
-            <aside className="hidden md:block w-64 shrink-0 border-r border-white/[0.07] h-full min-h-0">
+            <ResizableAside
+              side="left"
+              storageKey="pos:width:study-sidebar"
+              defaultWidth={264}
+              minWidth={200}
+              maxWidth={480}
+              ariaLabel="Redimensionar panel de asignaturas"
+            >
               {sidebarNode}
-            </aside>
+            </ResizableAside>
           )}
 
           {/* Lienzo central: PDF o Editor de Apuntes */}
@@ -1201,31 +1222,66 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
                   </h2>
                   <p className="text-[13px] text-label-2">
                     {activeSubject
-                      ? "Crea un apunte en Markdown + LaTeX o sube un PDF desde la barra izquierda."
+                      ? "Crea un apunte en Markdown + LaTeX, importa archivos .md o sube un PDF desde la barra izquierda."
                       : "Organiza tus asignaturas, apuntes con fórmulas LaTeX y PDFs en un mismo lugar."}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    activeSubject
-                      ? void handleCreateNote()
-                      : setSubjectModal({ open: true, editing: null })
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2 text-[13px] font-medium text-white transition-colors"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{activeSubject ? "Crear apunte" : "Nueva asignatura"}</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      activeSubject
+                        ? void handleCreateNote()
+                        : setSubjectModal({ open: true, editing: null })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2 text-[13px] font-medium text-white transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{activeSubject ? "Crear apunte" : "Nueva asignatura"}</span>
+                  </button>
+                  {activeSubject && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => emptyMdInputRef.current?.click()}
+                        disabled={Boolean(importingFolder)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-surface hover:bg-elevated border border-white/[0.09] px-4 py-2 text-[13px] font-medium text-label transition-colors disabled:opacity-50"
+                      >
+                        <FileUp className="w-4 h-4 text-accent" />
+                        <span>Importar .md</span>
+                      </button>
+                      <input
+                        ref={emptyMdInputRef}
+                        type="file"
+                        accept=".md,.markdown,text/markdown,.txt,text/plain"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          if (e.target.files?.length) {
+                            void handleImportFolder(extractEntriesFromFileList(e.target.files), null);
+                          }
+                          e.target.value = "";
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
               </div>
             )}
           </section>
 
           {/* Panel derecho IA (escritorio) */}
           {!focusMode && rightOpen && (
-            <aside className="hidden md:block w-84 lg:w-[360px] shrink-0 border-l border-white/[0.07] h-full min-h-0">
+            <ResizableAside
+              side="right"
+              storageKey="pos:width:study-ai"
+              defaultWidth={360}
+              minWidth={280}
+              maxWidth={680}
+              ariaLabel="Redimensionar panel de IA"
+            >
               {aiPanelNode}
-            </aside>
+            </ResizableAside>
           )}
 
           {/* Drawers móviles */}
