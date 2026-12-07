@@ -18,6 +18,10 @@ export async function GET(req: Request) {
   }
 
   const { clientId, redirectUri } = getGoogleClientConfig(req);
+  const redirectOrigin = new URL(redirectUri).origin;
+  if (origin !== redirectOrigin) {
+    return NextResponse.redirect(new URL("/agenda", redirectOrigin));
+  }
   const state = randomBytes(24).toString("base64url");
   await setOAuthStateCookie(state);
 
