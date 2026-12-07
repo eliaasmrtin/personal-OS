@@ -269,10 +269,9 @@ export function PortfolioSection({
         points: [] as PortfolioCurvePoint[],
         periodGainEur: 0,
         periodGainPct: 0,
-        lowEur: null as number | null,
-        highEur: null as number | null,
+        lowPct: null as number | null,
+        highPct: null as number | null,
         maxDrawdownPct: null as number | null,
-        startEur: null as number | null,
         clampedToStart: false,
       };
     }
@@ -300,19 +299,19 @@ export function PortfolioSection({
 
       const firstVal = rawPoints[0].valueEur;
       const lastVal = rawPoints[rawPoints.length - 1].valueEur;
-      let lowEur = firstVal;
-      let highEur = firstVal;
+      let lowPct = 0;
+      let highPct = 0;
       let peakEur = firstVal;
       let maxDd = 0;
 
-      const points: PortfolioCurvePoint[] = rawPoints.map((pt) => {
-        if (pt.valueEur < lowEur) lowEur = pt.valueEur;
-        if (pt.valueEur > highEur) highEur = pt.valueEur;
+      const points: PortfolioCurvePoint[] = rawPoints.map((pt, idx) => {
         if (pt.valueEur > peakEur) peakEur = pt.valueEur;
         const dd = peakEur > 0 ? ((pt.valueEur - peakEur) / peakEur) * 100 : 0;
         if (dd < maxDd) maxDd = dd;
         const gainEur = pt.valueEur - firstVal;
         const pct = firstVal > 0 ? (gainEur / firstVal) * 100 : 0;
+        if (idx === 0 || pct < lowPct) lowPct = pct;
+        if (idx === 0 || pct > highPct) highPct = pct;
         return {
           bucketKey: pt.bucketKey,
           label: pt.label,
@@ -330,10 +329,9 @@ export function PortfolioSection({
         points,
         periodGainEur,
         periodGainPct,
-        lowEur,
-        highEur,
+        lowPct: Number(lowPct.toFixed(2)),
+        highPct: Number(highPct.toFixed(2)),
         maxDrawdownPct: maxDd,
-        startEur: firstVal,
         clampedToStart: false,
       };
     }
@@ -455,14 +453,14 @@ export function PortfolioSection({
 
     const firstPt = points[0];
     const lastPt = points[points.length - 1];
-    let lowEur = firstPt.valueEur;
-    let highEur = firstPt.valueEur;
+    let lowPct = firstPt.pct;
+    let highPct = firstPt.pct;
     let peakVal = firstPt.valueEur;
     let maxDd = 0;
 
     for (const pt of points) {
-      if (pt.valueEur < lowEur) lowEur = pt.valueEur;
-      if (pt.valueEur > highEur) highEur = pt.valueEur;
+      if (pt.pct < lowPct) lowPct = pt.pct;
+      if (pt.pct > highPct) highPct = pt.pct;
       if (pt.valueEur > peakVal) peakVal = pt.valueEur;
       const dd = peakVal > 0 ? ((pt.valueEur - peakVal) / peakVal) * 100 : 0;
       if (dd < maxDd) maxDd = dd;
@@ -482,10 +480,9 @@ export function PortfolioSection({
       points,
       periodGainEur,
       periodGainPct,
-      lowEur,
-      highEur,
+      lowPct: Number(lowPct.toFixed(2)),
+      highPct: Number(highPct.toFixed(2)),
       maxDrawdownPct: maxDd,
-      startEur: firstPt.valueEur,
       clampedToStart,
     };
   }, [
@@ -702,13 +699,11 @@ export function PortfolioSection({
                             <stop offset="100%" stopColor={strokeColor} stopOpacity={0.0} />
                           </linearGradient>
                         </defs>
-                        {(range === "1D" || range === "1S") && (
-                          <ReferenceLine
-                            y={privacy ? 0 : (portfolioCurve.startEur ?? undefined)}
-                            stroke="rgba(255,255,255,0.12)"
-                            strokeDasharray="3 3"
-                          />
-                        )}
+                        <ReferenceLine
+                          y={0}
+                          stroke="rgba(255,255,255,0.16)"
+                          strokeDasharray="3 3"
+                        />
                         <XAxis
                           dataKey="label"
                           minTickGap={36}
@@ -719,31 +714,23 @@ export function PortfolioSection({
                         <YAxis
                           domain={["auto", "auto"]}
                           orientation="right"
-                          width={64}
+                          width={58}
                           axisLine={false}
                           tickLine={false}
-                          tickFormatter={(v: number) =>
-                            privacy
-                              ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`
-                              : `${Math.round(v)} €`
-                          }
+                          tickFormatter={(v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`}
                           tick={{ fill: "rgba(235,235,245,0.45)", fontSize: 11 }}
                         />
                         <Tooltip
-                          formatter={(_val, name, item) => {
+                          formatter={(_val, _name, item) => {
                             const pt = item?.payload as PortfolioCurvePoint | undefined;
-                            if (!pt) return ["—", String(name)];
-                            if (name === "investedEur") {
-                              return [
-                                privacy ? "•••• €" : formatEur(pt.investedEur),
-                                "Capital aportado",
-                              ];
-                            }
-                            const valText = privacy ? "•••• €" : formatEur(pt.valueEur);
-                            const gainText = privacy
-                              ? formatPct(pt.pct, { signed: true })
-                              : `${pt.gainEur >= 0 ? "+" : ""}${formatEur(pt.gainEur)} (${formatPct(pt.pct, { signed: true })})`;
-                            return [`${valText} · ${gainText}`, "Valor cartera"];
+                            if (!pt) return ["—", "Rentabilidad"];
+                            const pctText = formatPct(pt.pct, { signed: true });
+                            if (privacy) return [pctText, "Rentabilidad"];
+                            const sign = pt.gainEur >= 0 ? "+" : "";
+                            return [
+                              `${pctText} (${sign}${formatEur(pt.gainEur)} · Valor ${formatEur(pt.valueEur)})`,
+                              "Rentabilidad",
+                            ];
                           }}
                           contentStyle={{
                             backgroundColor: "#1C1C1E",
@@ -754,23 +741,10 @@ export function PortfolioSection({
                           }}
                           labelStyle={{ color: "rgba(235,235,245,0.6)", marginBottom: "2px" }}
                         />
-                        {!privacy && range !== "1D" && range !== "1S" && (
-                          <Area
-                            type="stepAfter"
-                            dataKey="investedEur"
-                            name="investedEur"
-                            stroke="rgba(235,235,245,0.38)"
-                            strokeWidth={1.3}
-                            strokeDasharray="4 4"
-                            fill="none"
-                            fillOpacity={0}
-                            isAnimationActive={false}
-                          />
-                        )}
                         <Area
                           type="monotone"
-                          dataKey={privacy ? "pct" : "valueEur"}
-                          name="valueEur"
+                          dataKey="pct"
+                          name="pct"
                           stroke={strokeColor}
                           strokeWidth={1.9}
                           fill={`url(#${gradId})`}
@@ -782,56 +756,33 @@ export function PortfolioSection({
                 </div>
 
                 {portfolioCurve.points.length >= 2 && (
-                  <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-white/[0.06] text-[12px]">
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 flex-1">
-                      <div>
-                        <div className="text-label-3">
-                          Rango ({range === "MAX" ? "Máx" : range})
-                        </div>
-                        <div className="font-mono tabular-nums text-label mt-0.5">
-                          {portfolioCurve.lowEur !== null && portfolioCurve.highEur !== null ? (
-                            <>
-                              <Money value={portfolioCurve.lowEur} hidden={privacy} /> –{" "}
-                              <Money value={portfolioCurve.highEur} hidden={privacy} />
-                            </>
-                          ) : (
-                            "—"
-                          )}
-                        </div>
+                  <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/[0.06] text-[12px]">
+                    <div>
+                      <div className="text-label-3">
+                        Rango ({range === "MAX" ? "Máx" : range})
                       </div>
-
-                      <div>
-                        <div className="text-label-3">Aportado aprox.</div>
-                        <div className="font-mono tabular-nums text-label mt-0.5">
-                          <Money value={totalCost} hidden={privacy} />
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="text-label-3">Drawdown periodo</div>
-                        <div className="font-mono tabular-nums text-label mt-0.5">
-                          {portfolioCurve.maxDrawdownPct !== null
-                            ? formatPct(portfolioCurve.maxDrawdownPct)
-                            : "—"}
-                        </div>
+                      <div className="font-mono tabular-nums text-label mt-0.5">
+                        {portfolioCurve.lowPct !== null && portfolioCurve.highPct !== null
+                          ? `${formatPct(portfolioCurve.lowPct, { signed: true })} – ${formatPct(portfolioCurve.highPct, { signed: true })}`
+                          : "—"}
                       </div>
                     </div>
 
-                    {!privacy && range !== "1D" && range !== "1S" && (
-                      <div className="flex items-center gap-3 text-[11px] font-mono text-label-3 shrink-0">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span
-                            className="w-3 h-0.5 rounded"
-                            style={{ backgroundColor: strokeColor }}
-                          />
-                          <span>Valor</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-3 border-t border-dashed border-white/45" />
-                          <span>Aportado ({dcaPlan.monthlyAmountEur} €/mes)</span>
-                        </span>
+                    <div>
+                      <div className="text-label-3">Aportado aprox.</div>
+                      <div className="font-mono tabular-nums text-label mt-0.5">
+                        <Money value={totalCost} hidden={privacy} />
                       </div>
-                    )}
+                    </div>
+
+                    <div>
+                      <div className="text-label-3">Drawdown periodo</div>
+                      <div className="font-mono tabular-nums text-label mt-0.5">
+                        {portfolioCurve.maxDrawdownPct !== null
+                          ? formatPct(portfolioCurve.maxDrawdownPct)
+                          : "—"}
+                      </div>
+                    </div>
                   </div>
                 )}
               </>
