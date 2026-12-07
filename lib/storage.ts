@@ -5,7 +5,19 @@
  *   - SupabaseRepository  → si existen NEXT_PUBLIC_SUPABASE_URL y NEXT_PUBLIC_SUPABASE_ANON_KEY
  *   - LocalRepository     → IndexedDB en el navegador (fallback, funciona sin configurar nada)
  */
-import type { Note, NoteInput, PdfDocument, Subject, SubjectInput } from "./types";
+import type {
+  Account,
+  AccountInput,
+  Note,
+  NoteInput,
+  PdfDocument,
+  PortfolioPosition,
+  PortfolioPositionInput,
+  Subject,
+  SubjectInput,
+  Transaction,
+  TransactionInput,
+} from "./types";
 
 export type RepositoryKind = "local" | "supabase";
 
@@ -30,6 +42,24 @@ export interface Repository {
   uploadPdf(subjectId: string, file: File): Promise<PdfDocument>;
   getPdfBlob(pdf: PdfDocument): Promise<Blob>;
   deletePdf(pdf: PdfDocument): Promise<void>;
+
+  // Economía · Cuentas
+  listAccounts(): Promise<Account[]>;
+  createAccount(input: AccountInput): Promise<Account>;
+  updateAccount(id: string, patch: Partial<AccountInput>): Promise<Account>;
+  deleteAccount(id: string): Promise<void>;
+
+  // Economía · Cartera de inversión
+  listPositions(): Promise<PortfolioPosition[]>;
+  createPosition(input: PortfolioPositionInput): Promise<PortfolioPosition>;
+  updatePosition(id: string, patch: Partial<PortfolioPositionInput>): Promise<PortfolioPosition>;
+  deletePosition(id: string): Promise<void>;
+
+  // Economía · Movimientos
+  listTransactions(): Promise<Transaction[]>;
+  createTransaction(input: TransactionInput): Promise<Transaction>;
+  updateTransaction(id: string, patch: Partial<TransactionInput>): Promise<Transaction>;
+  deleteTransaction(id: string): Promise<void>;
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;

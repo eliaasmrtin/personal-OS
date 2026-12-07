@@ -21,7 +21,9 @@
 | Framework | Next.js (App Router) + TypeScript |
 | Estilos | Tailwind CSS v4 (tokens en `@theme`) |
 | Iconos | `lucide-react` |
+| Gráficos | `recharts` |
 | Markdown / LaTeX | `react-markdown`, `remark-gfm`, `remark-math`, `rehype-katex`, `katex` |
+| Cotizaciones | Yahoo Finance v8/v1 (servidor, caché 30 s, refresco en vivo, búsqueda y gráficas) |
 | Datos | Supabase (Postgres + Storage + Auth) **o** IndexedDB local (fallback automático) |
 | IA | `@google/genai` (Gemini, Interactions API) tras una interfaz agnóstica |
 | PWA | `public/manifest.json` + `public/sw.js` + iconos |
@@ -43,23 +45,34 @@ Personal OS/
 │   ├── globals.css               # Design system (tokens, glass, prose, KaTeX)
 │   ├── page.tsx                  # Modo 1 · Briefing (placeholder Fase 3)
 │   ├── estudio/page.tsx          # Modo 2 · Estudio (Fase 1, completo)
-│   ├── economia/page.tsx         # Modo 3 · Economía (placeholder Fase 2)
+│   ├── economia/page.tsx         # Modo 3 · Economía (Fase 2, completo)
 │   ├── agenda/page.tsx           # Modo 4 · Agenda y Correo (placeholder Fase 4)
-│   └── api/ai/
-│       ├── study/route.ts        # Chat de estudio (streaming, apunte + PDF como contexto)
-│       └── status/route.ts       # ¿Hay proveedor IA configurado?
+│   └── api/
+│       ├── ai/
+│       │   ├── study/route.ts    # Chat de estudio (streaming, apunte + PDF como contexto)
+│       │   ├── finance/route.ts  # Analista financiero (patrimonio + cartera + gastos + macro)
+│       │   └── status/route.ts   # ¿Hay proveedor IA configurado?
+│       └── finance/
+│           ├── quotes/route.ts   # Cotizaciones en vivo + conversión EUR (caché 30 s)
+│           ├── search/route.ts   # Búsqueda de acciones, ETFs, fondos e índices
+│           └── chart/route.ts    # Series históricas y métricas (1D–5A)
 ├── components/
 │   ├── shell/                    # AppShell, Sidebar (desktop), TabBar (móvil), SW register
-│   ├── ui/                       # Primitivas: Button, IconButton, Modal, Placeholder…
+│   ├── ui/                       # Primitivas: Modal, ModeHeader…
 │   ├── markdown/                 # MarkdownRenderer (GFM + KaTeX)
-│   └── study/                    # StudyWorkspace, SubjectList, NoteEditor, PdfViewer, AIPanel…
+│   ├── study/                    # StudyWorkspace, SubjectSidebar, NoteEditor, PdfViewer, AIPanel…
+│   └── finance/                  # FinanceWorkspace, NetWorthHeader, MacroRadar, Portfolio, Cashflow…
 └── lib/
-    ├── types.ts                  # Modelos de dominio (Subject, Note, PdfDocument, ChatMessage)
+    ├── types.ts                  # Modelos de dominio (Estudio + Economía)
     ├── storage.ts                # Interfaz Repository + selección Supabase/Local
-    ├── storage-local.ts          # Implementación IndexedDB (metadatos + blobs PDF)
+    ├── storage-local.ts          # Implementación IndexedDB (v2: estudio + economía)
     ├── storage-supabase.ts       # Implementación Supabase (Postgres + Storage)
     ├── supabase-client.ts        # Cliente Supabase (solo si hay env vars)
-    ├── seed.ts                   # Asignatura + apunte de demostración
+    ├── seed.ts                   # Datos demo Estudio
+    ├── finance-seed.ts           # Datos demo Economía
+    ├── finance-catalog.ts        # Categorías, radar macro, formatos EUR y CSV
+    ├── finance-quotes.ts         # Interfaz QuoteProvider + Yahoo Finance + caché 10 min
+    ├── finance-prompts.ts        # System prompt y acciones rápidas financieras
     ├── ai.ts                     # Interfaz AIProvider + registro de proveedores
     ├── ai-providers/gemini.ts    # Implementación Gemini (@google/genai)
     ├── study-prompts.ts          # System prompt y acciones rápidas de estudio
@@ -109,12 +122,40 @@ erDiagram
     text storage_path
     timestamptz created_at
   }
+  ACCOUNTS ||--o{ TRANSACTIONS : registra
+  ACCOUNTS {
+    uuid id PK
+    uuid user_id FK
+    text name
+    text type
+    numeric balance
+    int position
+  }
+  PORTFOLIO_POSITIONS {
+    uuid id PK
+    uuid user_id FK
+    text ticker
+    text name
+    text category
+    numeric shares
+    numeric avg_buy_price
+  }
+  TRANSACTIONS {
+    uuid id PK
+    uuid user_id FK
+    uuid account_id FK
+    text type
+    numeric amount
+    text category
+    date date
+    text note
+  }
 ```
 
 - En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` con ruta
   `<user_id>/<subject_id>/<pdf_id>.pdf`. Ver `supabase/schema.sql`.
-- En **local**: base IndexedDB `personal-os` con stores `subjects`, `notes`, `pdfs` (metadatos) y
-  `pdf_blobs` (binarios).
+- En **local**: base IndexedDB `personal-os` (v2) con stores `subjects`, `notes`, `pdfs`, `pdf_blobs`,
+  `accounts`, `portfolio_positions` y `transactions`.
 
 ### Interfaz del repositorio (`lib/storage.ts`)
 
@@ -135,6 +176,21 @@ interface Repository {
   uploadPdf(subjectId: string, file: File): Promise<PdfDocument>;
   getPdfBlob(pdf: PdfDocument): Promise<Blob>;
   deletePdf(pdf: PdfDocument): Promise<void>;
+
+  listAccounts(): Promise<Account[]>;
+  createAccount(input: AccountInput): Promise<Account>;
+  updateAccount(id: string, patch: Partial<AccountInput>): Promise<Account>;
+  deleteAccount(id: string): Promise<void>;
+
+  listPositions(): Promise<PortfolioPosition[]>;
+  createPosition(input: PortfolioPositionInput): Promise<PortfolioPosition>;
+  updatePosition(id: string, patch: Partial<PortfolioPositionInput>): Promise<PortfolioPosition>;
+  deletePosition(id: string): Promise<void>;
+
+  listTransactions(): Promise<Transaction[]>;
+  createTransaction(input: TransactionInput): Promise<Transaction>;
+  updateTransaction(id: string, patch: Partial<TransactionInput>): Promise<Transaction>;
+  deleteTransaction(id: string): Promise<void>;
 }
 ```
 
@@ -192,7 +248,6 @@ sequenceDiagram
 
 ## 8. Extensión en fases futuras
 
-- **Economía (F2)**: `lib/finance/*` (proveedores de cotizaciones tras interfaz `QuoteProvider`), tablas
-  `accounts`, `transactions`, `holdings`.
+- **Economía (F2 — implementado)**: `lib/finance-quotes.ts` (tras interfaz `QuoteProvider` con caché de 30 s, búsqueda y gráficas multi-rango `1D`–`5A`), `/api/finance/quotes`, `/api/finance/search`, `/api/finance/chart`, `/api/ai/finance`, exportación CSV patrimonial completa y tablas `accounts`, `portfolio_positions` y `transactions`.
 - **Briefing (F3)**: `/api/ai/briefing` reutiliza `AIProvider` (+ grounding con búsqueda) y cachea el briefing diario.
 - **Agenda (F4)**: OAuth Google (Supabase Auth provider) + `lib/google/*` para Gmail y Calendar.

@@ -1,15 +1,34 @@
 /**
  * Repositorio local basado en IndexedDB (fallback sin configuración).
- * Stores: subjects · notes · pdfs (metadatos) · pdf_blobs (binarios)
+ * Stores: subjects · notes · pdfs · pdf_blobs · accounts · portfolio_positions · transactions
  */
 import { assertPdf, type Repository } from "./storage";
-import type { Note, NoteInput, PdfDocument, Subject, SubjectInput } from "./types";
+import type {
+  Account,
+  AccountInput,
+  Note,
+  NoteInput,
+  PdfDocument,
+  PortfolioPosition,
+  PortfolioPositionInput,
+  Subject,
+  SubjectInput,
+  Transaction,
+  TransactionInput,
+} from "./types";
 import { nowIso, uid } from "./utils";
 
 const DB_NAME = "personal-os";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
-type StoreName = "subjects" | "notes" | "pdfs" | "pdf_blobs";
+type StoreName =
+  | "subjects"
+  | "notes"
+  | "pdfs"
+  | "pdf_blobs"
+  | "accounts"
+  | "portfolio_positions"
+  | "transactions";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -24,8 +43,19 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore("pdfs", { keyPath: "id" }).createIndex("subjectId", "subjectId");
       }
       if (!db.objectStoreNames.contains("pdf_blobs")) db.createObjectStore("pdf_blobs");
+      if (!db.objectStoreNames.contains("accounts")) db.createObjectStore("accounts", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("portfolio_positions")) {
+        db.createObjectStore("portfolio_positions", { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains("transactions")) {
+        db.createObjectStore("transactions", { keyPath: "id" }).createIndex("date", "date");
+      }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -195,6 +225,142 @@ export class LocalRepository implements Repository {
     const tx = db.transaction(["pdfs", "pdf_blobs"], "readwrite");
     tx.objectStore("pdfs").delete(pdf.id);
     tx.objectStore("pdf_blobs").delete(pdf.id);
+    await txDone(tx);
+  }
+
+  // --- Economía · Cuentas ----------------------------------------------------
+
+  async listAccounts(): Promise<Account[]> {
+    const all = await this.getAll<Account>("accounts");
+    return all.sort((a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async createAccount(input: AccountInput): Promise<Account> {
+    const existing = await this.listAccounts();
+    const now = nowIso();
+    const account: Account = {
+      id: uid(),
+      name: input.name.trim() || "Cuenta",
+      type: input.type,
+      balance: Number(input.balance) || 0,
+      position: input.position ?? (existing.at(-1)?.position ?? -1) + 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.put("accounts", account);
+    return account;
+  }
+
+  async updateAccount(id: string, patch: Partial<AccountInput>): Promise<Account> {
+    const current = await this.get<Account>("accounts", id);
+    if (!current) throw new Error("Cuenta no encontrada");
+    const next: Account = {
+      ...current,
+      ...patch,
+      balance: patch.balance !== undefined ? Number(patch.balance) : current.balance,
+      updatedAt: nowIso(),
+    };
+    await this.put("accounts", next);
+    return next;
+  }
+
+  async deleteAccount(id: string): Promise<void> {
+    const txs = await this.listTransactions();
+    const db = await this.db();
+    const tx = db.transaction(["accounts", "transactions"], "readwrite");
+    tx.objectStore("accounts").delete(id);
+    const txStore = tx.objectStore("transactions");
+    for (const item of txs) {
+      if (item.accountId === id) txStore.put({ ...item, accountId: null });
+    }
+    await txDone(tx);
+  }
+
+  // --- Economía · Cartera de inversión ---------------------------------------
+
+  async listPositions(): Promise<PortfolioPosition[]> {
+    const all = await this.getAll<PortfolioPosition>("portfolio_positions");
+    return all.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async createPosition(input: PortfolioPositionInput): Promise<PortfolioPosition> {
+    const now = nowIso();
+    const pos: PortfolioPosition = {
+      id: uid(),
+      ticker: input.ticker.trim().toUpperCase(),
+      name: input.name.trim() || input.ticker.trim().toUpperCase(),
+      category: input.category,
+      shares: Number(input.shares) || 0,
+      avgBuyPriceEur: Number(input.avgBuyPriceEur) || 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.put("portfolio_positions", pos);
+    return pos;
+  }
+
+  async updatePosition(id: string, patch: Partial<PortfolioPositionInput>): Promise<PortfolioPosition> {
+    const current = await this.get<PortfolioPosition>("portfolio_positions", id);
+    if (!current) throw new Error("Posición no encontrada");
+    const next: PortfolioPosition = {
+      ...current,
+      ...patch,
+      ticker: patch.ticker !== undefined ? patch.ticker.trim().toUpperCase() : current.ticker,
+      shares: patch.shares !== undefined ? Number(patch.shares) : current.shares,
+      avgBuyPriceEur:
+        patch.avgBuyPriceEur !== undefined ? Number(patch.avgBuyPriceEur) : current.avgBuyPriceEur,
+      updatedAt: nowIso(),
+    };
+    await this.put("portfolio_positions", next);
+    return next;
+  }
+
+  async deletePosition(id: string): Promise<void> {
+    const db = await this.db();
+    const tx = db.transaction("portfolio_positions", "readwrite");
+    tx.objectStore("portfolio_positions").delete(id);
+    await txDone(tx);
+  }
+
+  // --- Economía · Movimientos ------------------------------------------------
+
+  async listTransactions(): Promise<Transaction[]> {
+    const all = await this.getAll<Transaction>("transactions");
+    return all.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createTransaction(input: TransactionInput): Promise<Transaction> {
+    const item: Transaction = {
+      id: uid(),
+      accountId: input.accountId || null,
+      type: input.type,
+      amount: Math.max(0, Number(input.amount) || 0),
+      category: input.category,
+      date: input.date,
+      note: input.note.trim(),
+      createdAt: nowIso(),
+    };
+    await this.put("transactions", item);
+    return item;
+  }
+
+  async updateTransaction(id: string, patch: Partial<TransactionInput>): Promise<Transaction> {
+    const current = await this.get<Transaction>("transactions", id);
+    if (!current) throw new Error("Movimiento no encontrado");
+    const next: Transaction = {
+      ...current,
+      ...patch,
+      amount: patch.amount !== undefined ? Math.max(0, Number(patch.amount)) : current.amount,
+      note: patch.note !== undefined ? patch.note.trim() : current.note,
+    };
+    await this.put("transactions", next);
+    return next;
+  }
+
+  async deleteTransaction(id: string): Promise<void> {
+    const db = await this.db();
+    const tx = db.transaction("transactions", "readwrite");
+    tx.objectStore("transactions").delete(id);
     await txDone(tx);
   }
 }

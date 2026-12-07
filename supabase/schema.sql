@@ -115,3 +115,74 @@ create policy "pdfs_update_own" on storage.objects
 drop policy if exists "pdfs_delete_own" on storage.objects;
 create policy "pdfs_delete_own" on storage.objects
   for delete using (bucket_id = 'pdfs' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- =============================================================================
+-- Fase 2 · Modo Economía (Cuentas, Cartera y Movimientos)
+-- =============================================================================
+
+create table if not exists public.accounts (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  name        text not null check (char_length(name) between 1 and 120),
+  type        text not null default 'checking' check (type in ('checking', 'savings', 'cash')),
+  balance     numeric(14, 2) not null default 0,
+  position    integer not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+create index if not exists accounts_user_idx on public.accounts (user_id, position);
+
+drop trigger if exists accounts_updated_at on public.accounts;
+create trigger accounts_updated_at
+  before update on public.accounts
+  for each row execute function public.set_updated_at();
+
+create table if not exists public.portfolio_positions (
+  id             uuid primary key default gen_random_uuid(),
+  user_id        uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  ticker         text not null check (char_length(ticker) between 1 and 24),
+  name           text not null check (char_length(name) between 1 and 140),
+  category       text not null default 'other' check (category in ('vanguard_all_cap', 'nasdaq_100', 'gold', 'emerging_markets', 'other')),
+  shares         numeric(18, 6) not null default 0 check (shares >= 0),
+  avg_buy_price  numeric(14, 4) not null default 0 check (avg_buy_price >= 0),
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
+);
+
+create index if not exists portfolio_positions_user_idx on public.portfolio_positions (user_id, created_at);
+
+drop trigger if exists portfolio_positions_updated_at on public.portfolio_positions;
+create trigger portfolio_positions_updated_at
+  before update on public.portfolio_positions
+  for each row execute function public.set_updated_at();
+
+create table if not exists public.transactions (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  account_id  uuid references public.accounts (id) on delete set null,
+  type        text not null check (type in ('expense', 'income')),
+  amount      numeric(14, 2) not null check (amount >= 0),
+  category    text not null default 'Otros',
+  date        date not null default current_date,
+  note        text not null default '',
+  created_at  timestamptz not null default now()
+);
+
+create index if not exists transactions_user_date_idx on public.transactions (user_id, date desc, created_at desc);
+
+alter table public.accounts            enable row level security;
+alter table public.portfolio_positions enable row level security;
+alter table public.transactions        enable row level security;
+
+drop policy if exists "accounts_owner" on public.accounts;
+create policy "accounts_owner" on public.accounts
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "portfolio_positions_owner" on public.portfolio_positions;
+create policy "portfolio_positions_owner" on public.portfolio_positions
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "transactions_owner" on public.transactions;
+create policy "transactions_owner" on public.transactions
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());

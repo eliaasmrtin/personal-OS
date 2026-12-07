@@ -5,7 +5,23 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { assertPdf, type Repository } from "./storage";
 import { getSupabase } from "./supabase-client";
-import type { Note, NoteInput, PdfDocument, Subject, SubjectInput } from "./types";
+import type {
+  Account,
+  AccountInput,
+  AccountType,
+  AssetCategory,
+  Note,
+  NoteInput,
+  PdfDocument,
+  PortfolioPosition,
+  PortfolioPositionInput,
+  Subject,
+  SubjectInput,
+  Transaction,
+  TransactionCategory,
+  TransactionInput,
+  TransactionType,
+} from "./types";
 import { uid } from "./utils";
 
 const BUCKET = "pdfs";
@@ -35,6 +51,35 @@ interface PdfRow {
   storage_path: string;
   created_at: string;
 }
+interface AccountRow {
+  id: string;
+  name: string;
+  type: AccountType;
+  balance: number | string;
+  position: number;
+  created_at: string;
+  updated_at: string;
+}
+interface PositionRow {
+  id: string;
+  ticker: string;
+  name: string;
+  category: AssetCategory;
+  shares: number | string;
+  avg_buy_price: number | string;
+  created_at: string;
+  updated_at: string;
+}
+interface TransactionRow {
+  id: string;
+  account_id: string | null;
+  type: TransactionType;
+  amount: number | string;
+  category: TransactionCategory;
+  date: string;
+  note: string;
+  created_at: string;
+}
 
 const toSubject = (r: SubjectRow): Subject => ({
   id: r.id,
@@ -59,6 +104,35 @@ const toPdf = (r: PdfRow): PdfDocument => ({
   name: r.name,
   size: Number(r.size),
   storagePath: r.storage_path,
+  createdAt: r.created_at,
+});
+const toAccount = (r: AccountRow): Account => ({
+  id: r.id,
+  name: r.name,
+  type: r.type,
+  balance: Number(r.balance),
+  position: r.position,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+const toPosition = (r: PositionRow): PortfolioPosition => ({
+  id: r.id,
+  ticker: r.ticker,
+  name: r.name,
+  category: r.category,
+  shares: Number(r.shares),
+  avgBuyPriceEur: Number(r.avg_buy_price),
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+const toTransaction = (r: TransactionRow): Transaction => ({
+  id: r.id,
+  accountId: r.account_id,
+  type: r.type,
+  amount: Number(r.amount),
+  category: r.category,
+  date: r.date,
+  note: r.note,
   createdAt: r.created_at,
 });
 
@@ -204,5 +278,142 @@ export class SupabaseRepository implements Repository {
   async deletePdf(pdf: PdfDocument): Promise<void> {
     await this.sb.storage.from(BUCKET).remove([pdf.storagePath]);
     check(await this.sb.from("pdf_documents").delete().eq("id", pdf.id));
+  }
+
+  // --- Economía · Cuentas ----------------------------------------------------
+
+  async listAccounts(): Promise<Account[]> {
+    const rows = check<AccountRow[]>(
+      await this.sb.from("accounts").select("*").order("position").order("created_at"),
+    );
+    return rows.map(toAccount);
+  }
+
+  async createAccount(input: AccountInput): Promise<Account> {
+    const existing = await this.listAccounts();
+    const row = check<AccountRow>(
+      await this.sb
+        .from("accounts")
+        .insert({
+          user_id: await this.userId(),
+          name: input.name.trim() || "Cuenta",
+          type: input.type,
+          balance: Number(input.balance) || 0,
+          position: input.position ?? (existing.at(-1)?.position ?? -1) + 1,
+        })
+        .select()
+        .single(),
+    );
+    return toAccount(row);
+  }
+
+  async updateAccount(id: string, patch: Partial<AccountInput>): Promise<Account> {
+    const row = check<AccountRow>(
+      await this.sb.from("accounts").update(patch).eq("id", id).select().single(),
+    );
+    return toAccount(row);
+  }
+
+  async deleteAccount(id: string): Promise<void> {
+    check(await this.sb.from("accounts").delete().eq("id", id));
+  }
+
+  // --- Economía · Cartera de inversión ---------------------------------------
+
+  async listPositions(): Promise<PortfolioPosition[]> {
+    const rows = check<PositionRow[]>(
+      await this.sb.from("portfolio_positions").select("*").order("created_at"),
+    );
+    return rows.map(toPosition);
+  }
+
+  async createPosition(input: PortfolioPositionInput): Promise<PortfolioPosition> {
+    const row = check<PositionRow>(
+      await this.sb
+        .from("portfolio_positions")
+        .insert({
+          user_id: await this.userId(),
+          ticker: input.ticker.trim().toUpperCase(),
+          name: input.name.trim() || input.ticker.trim().toUpperCase(),
+          category: input.category,
+          shares: Number(input.shares) || 0,
+          avg_buy_price: Number(input.avgBuyPriceEur) || 0,
+        })
+        .select()
+        .single(),
+    );
+    return toPosition(row);
+  }
+
+  async updatePosition(
+    id: string,
+    patch: Partial<PortfolioPositionInput>,
+  ): Promise<PortfolioPosition> {
+    const payload: Record<string, unknown> = {};
+    if (patch.ticker !== undefined) payload.ticker = patch.ticker.trim().toUpperCase();
+    if (patch.name !== undefined) payload.name = patch.name.trim();
+    if (patch.category !== undefined) payload.category = patch.category;
+    if (patch.shares !== undefined) payload.shares = Number(patch.shares);
+    if (patch.avgBuyPriceEur !== undefined) payload.avg_buy_price = Number(patch.avgBuyPriceEur);
+
+    const row = check<PositionRow>(
+      await this.sb.from("portfolio_positions").update(payload).eq("id", id).select().single(),
+    );
+    return toPosition(row);
+  }
+
+  async deletePosition(id: string): Promise<void> {
+    check(await this.sb.from("portfolio_positions").delete().eq("id", id));
+  }
+
+  // --- Economía · Movimientos ------------------------------------------------
+
+  async listTransactions(): Promise<Transaction[]> {
+    const rows = check<TransactionRow[]>(
+      await this.sb
+        .from("transactions")
+        .select("*")
+        .order("date", { ascending: false })
+        .order("created_at", { ascending: false }),
+    );
+    return rows.map(toTransaction);
+  }
+
+  async createTransaction(input: TransactionInput): Promise<Transaction> {
+    const row = check<TransactionRow>(
+      await this.sb
+        .from("transactions")
+        .insert({
+          user_id: await this.userId(),
+          account_id: input.accountId || null,
+          type: input.type,
+          amount: Math.max(0, Number(input.amount) || 0),
+          category: input.category,
+          date: input.date,
+          note: input.note.trim(),
+        })
+        .select()
+        .single(),
+    );
+    return toTransaction(row);
+  }
+
+  async updateTransaction(id: string, patch: Partial<TransactionInput>): Promise<Transaction> {
+    const payload: Record<string, unknown> = {};
+    if (patch.accountId !== undefined) payload.account_id = patch.accountId || null;
+    if (patch.type !== undefined) payload.type = patch.type;
+    if (patch.amount !== undefined) payload.amount = Math.max(0, Number(patch.amount));
+    if (patch.category !== undefined) payload.category = patch.category;
+    if (patch.date !== undefined) payload.date = patch.date;
+    if (patch.note !== undefined) payload.note = patch.note.trim();
+
+    const row = check<TransactionRow>(
+      await this.sb.from("transactions").update(payload).eq("id", id).select().single(),
+    );
+    return toTransaction(row);
+  }
+
+  async deleteTransaction(id: string): Promise<void> {
+    check(await this.sb.from("transactions").delete().eq("id", id));
   }
 }
