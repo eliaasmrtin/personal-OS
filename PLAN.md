@@ -43,7 +43,7 @@ Leyenda: `[x]` hecho · `[ ]` pendiente
 - [x] Resumen mensual: Ingresos, Gastos, Ahorro neto (€ y %) y gráfico por categorías (`recharts`)
 - [x] Radar Macro en vivo (`/api/finance/quotes` con refresco automático cada 30 s, sparklines y fallback): IBEX 35, S&P 500, EUR/USD, Nasdaq 100, Vanguard All-World, Oro y Mercados Emergentes
 - [x] Buscador y explorador de acciones/ETFs/fondos (`/api/finance/search` + `/api/finance/chart`) con gráfica en tiempo real e histórico (`1D`–`5A`), rango 52 semanas, drawdown y análisis IA por activo
-- [x] Cartera personalizable (añadir/editar/eliminar posiciones con conversión automática a EUR, P&L total €/% y variación diaria) + donut patrimonial (`recharts`)
+- [x] Cartera personalizable (añadir/editar/eliminar posiciones con conversión automática a EUR, P&L total €/% y variación diaria), gráfico de inversiones por posición (distribución + comparativa % `1M`–`5A`) y gráficos encogibles en todo Economía (`chart-collapse.ts`) + donut patrimonial (`recharts`)
 - [x] Analista IA financiero (`/api/ai/finance`) con acciones rápidas de diversificación, auditoría de gastos y resumen de mercados
 - [x] Capacidades agentic transversales en Estudio y Economía: búsqueda web real con citas (`web_search`, `read_webpage`, `lookup_market_asset`), verificación numérica en Python (`code_execution`), selector de razonamiento (`Rápido` / `Profundo`) y edición híbrida de datos (altas/ediciones automáticas con *Deshacer*; borrados con confirmación en 1 clic)
 
@@ -102,4 +102,6 @@ Leyenda: `[x]` hecho · `[ ]` pendiente
 ## Transversal (continuo)
 - [ ] Sincronización offline-first (cola local → Supabase)
 - [x] Búsqueda global (⌘K)
+- [x] Respaldo integral y portabilidad (`lib/backup.ts`: backup `.json` completo + compendio `.md` de apuntes desde `StorageBadge` y `⌘K`)
+- [x] Optimización PAU y aprendizaje activo (IA socrática Activo/Directo, simulacro y corrección PAU Ciencias/Humanidades, borrador en blanco `B` y cuaderno de fallos en `ReviewSession`, energía diaria variable `Ligero`/`Normal`/`Intenso` y Modo Blindaje de Exámenes)
 - [ ] Tests (unitarios de repositorios, e2e de flujos clave)

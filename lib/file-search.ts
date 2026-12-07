@@ -1,4 +1,4 @@
-import type { Note, PdfDocument, StudyFolder, Subject } from "./types";
+import type { Flashcard, Note, PdfDocument, StudyFolder, Subject } from "./types";
 
 export const OPEN_FILE_SEARCH_EVENT = "pos:open-file-search";
 export const OPEN_STUDY_FILE_EVENT = "pos:open-study-file";
@@ -22,7 +22,7 @@ export function dispatchOpenStudyFile(detail: OpenStudyFileDetail): void {
   }
 }
 
-export type StudyFileKind = "note" | "pdf" | "folder";
+export type StudyFileKind = "note" | "pdf" | "folder" | "flashcard";
 export type StudyFileFilter = "all" | StudyFileKind;
 
 export interface StudyFileSearchResult {
@@ -34,6 +34,7 @@ export interface StudyFileSearchResult {
   subjectColor: string;
   subjectIcon: string;
   folderId: string | null;
+  noteId?: string | null;
   folderPath: string[];
   title: string;
   snippet: string | null;
@@ -48,6 +49,7 @@ export interface SearchStudyFilesOptions {
   folders: StudyFolder[];
   notes: Note[];
   pdfs: PdfDocument[];
+  flashcards?: Flashcard[];
   query: string;
   typeFilter?: StudyFileFilter;
   subjectFilter?: string | "all";
@@ -269,6 +271,7 @@ export function searchStudyFiles({
   folders,
   notes,
   pdfs,
+  flashcards = [],
   query,
   typeFilter = "all",
   subjectFilter = "all",
@@ -450,16 +453,80 @@ export function searchStudyFiles({
     });
   }
 
+  // Indexar flashcards activas
+  for (const card of flashcards) {
+    if (card.archived) continue;
+    if (subjectFilter !== "all" && card.subjectId !== subjectFilter) continue;
+    const subject = subjectMap.get(card.subjectId);
+    if (!subject) continue;
+
+    const frontText = card.front.replace(/\s+/g, " ").trim();
+    const backText = card.back.replace(/\s+/g, " ").trim();
+    const normFront = normalizeSearchText(frontText);
+    const normBack = normalizeSearchText(backText);
+    const normMeta = normalizeSearchText(
+      `${subject.name} ${card.parentContext} ${card.tags.join(" ")}`,
+    );
+
+    if (tokens.length > 0 && !matchesAllTokens(`${normFront} ${normBack} ${normMeta}`)) {
+      continue;
+    }
+
+    const frontScore = scoreFieldMatch(normFront, tokens, fullNormQuery, {
+      exact: 115,
+      prefix: 90,
+      phrase: 70,
+      token: 52,
+    });
+    const backScore = scoreFieldMatch(normBack, tokens, fullNormQuery, {
+      exact: 55,
+      prefix: 48,
+      phrase: 40,
+      token: 30,
+    });
+    const metaScore = scoreFieldMatch(normMeta, tokens, fullNormQuery, {
+      exact: 35,
+      prefix: 30,
+      phrase: 25,
+      token: 18,
+    });
+
+    const snippetText = backText
+      ? backText.length > 110
+        ? `${backText.slice(0, 110).trimEnd()}…`
+        : backText
+      : null;
+
+    allMatches.push({
+      key: `flashcard:${card.id}`,
+      kind: "flashcard",
+      id: card.id,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      subjectColor: subject.color,
+      subjectIcon: subject.icon,
+      folderId: null,
+      noteId: card.noteId,
+      folderPath: card.parentContext ? [card.parentContext] : [],
+      title: frontText || "Flashcard",
+      snippet: snippetText,
+      updatedAt: card.updatedAt,
+      score: frontScore + backScore + metaScore,
+    });
+  }
+
   // Ordenar por relevancia cuando hay query, o por fecha reciente cuando está vacío
   allMatches.sort((a, b) => {
     if (tokens.length > 0 && b.score !== a.score) {
       return b.score - a.score;
     }
-    // En vista reciente ("todos" sin búsqueda), priorizar archivos (apuntes y PDFs) sobre carpetas
+    // En vista reciente ("todos" sin búsqueda), priorizar apuntes y PDFs sobre carpetas y flashcards
     if (tokens.length === 0 && typeFilter === "all") {
-      const aIsFolder = a.kind === "folder" ? 1 : 0;
-      const bIsFolder = b.kind === "folder" ? 1 : 0;
-      if (aIsFolder !== bIsFolder) return aIsFolder - bIsFolder;
+      const rank = (k: StudyFileKind) =>
+        k === "note" || k === "pdf" ? 0 : k === "folder" ? 1 : 2;
+      const ra = rank(a.kind);
+      const rb = rank(b.kind);
+      if (ra !== rb) return ra - rb;
     }
     return b.updatedAt.localeCompare(a.updatedAt);
   });
@@ -467,6 +534,7 @@ export function searchStudyFiles({
   const counts: Record<StudyFileFilter, number> = {
     all: allMatches.length,
     note: 0,
+    flashcard: 0,
     pdf: 0,
     folder: 0,
   };

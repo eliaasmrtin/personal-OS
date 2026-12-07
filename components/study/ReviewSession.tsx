@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowLeft,
   CalendarClock,
@@ -9,8 +9,10 @@ import {
   ExternalLink,
   Flame,
   Pencil,
+  PenLine,
   RotateCcw,
   Sparkles,
+  Tag,
   Undo2,
 } from "lucide-react";
 import {
@@ -97,6 +99,33 @@ interface UndoEntry {
   };
 }
 
+const ERROR_TAGS = [
+  { tag: "error-concepto", label: "#error-concepto" },
+  { tag: "error-calculo", label: "#error-calculo" },
+  { tag: "error-memoria", label: "#error-memoria" },
+  { tag: "trampa-pau", label: "#trampa-pau" },
+] as const;
+
+const SCRATCHPAD_KEY = "pos:review-scratchpad";
+const SCRATCHPAD_EVENT = "pos:review-scratchpad-change";
+
+function subscribeScratchpad(cb: () => void) {
+  window.addEventListener("storage", cb);
+  window.addEventListener(SCRATCHPAD_EVENT, cb);
+  return () => {
+    window.removeEventListener("storage", cb);
+    window.removeEventListener(SCRATCHPAD_EVENT, cb);
+  };
+}
+
+function getScratchpadSnapshot(): boolean {
+  try {
+    return window.localStorage.getItem(SCRATCHPAD_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 function formatDurationCompact(totalSec: number): string {
   const s = Math.max(0, Math.round(totalSec));
   if (s < 60) return `${s}s`;
@@ -124,6 +153,12 @@ export function ReviewSession({
   const [revealed, setRevealed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [editingCard, setEditingCard] = useState<Flashcard | null>(null);
+  const [scratchpadText, setScratchpadText] = useState("");
+  const scratchpadEnabled = useSyncExternalStore(
+    subscribeScratchpad,
+    getScratchpadSnapshot,
+    () => false,
+  );
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const startedAtRef = useRef<number | null>(null);
@@ -157,6 +192,29 @@ export function ReviewSession({
     ? getEffectiveCardPriority(currentCard, notePriorities, cardPriorities)
     : "none";
   const currentRetention = getRetentionForPriority(currentPriority);
+
+  const toggleScratchpad = useCallback(() => {
+    try {
+      const next = !getScratchpadSnapshot();
+      window.localStorage.setItem(SCRATCHPAD_KEY, next ? "1" : "0");
+      window.dispatchEvent(new Event(SCRATCHPAD_EVENT));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleToggleErrorTag = useCallback(
+    async (tag: string) => {
+      if (!currentCard || submitting) return;
+      const exists = currentCard.tags.includes(tag);
+      const nextTags = exists
+        ? currentCard.tags.filter((t) => t !== tag)
+        : [...currentCard.tags, tag];
+      const updated = await onUpdateCard(currentCard.id, { tags: nextTags });
+      setQueue((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    },
+    [currentCard, submitting, onUpdateCard],
+  );
 
   const ratingPreviews = useMemo(
     () => (currentCard ? previewFSRSRatings(currentCard, new Date(), currentRetention) : null),
@@ -200,6 +258,7 @@ export function ReviewSession({
         if (rating !== 1) {
           setCompletedCount((c) => Math.min(totalGoal, c + 1));
         }
+        setScratchpadText("");
         setRevealed(false);
       } finally {
         setSubmitting(false);
@@ -223,6 +282,7 @@ export function ReviewSession({
       setUndoStack((prev) => [...prev.slice(-19), snapshot]);
       setQueue((prev) => prev.slice(1));
       setCompletedCount((c) => Math.min(totalGoal, c + 1));
+      setScratchpadText("");
       setRevealed(false);
     } finally {
       setSubmitting(false);
@@ -247,6 +307,7 @@ export function ReviewSession({
       setQueue(last.prevQueue);
       setCompletedCount(last.prevCompletedCount);
       setSessionStats(last.prevSessionStats);
+      setScratchpadText("");
       setRevealed(false);
     } finally {
       setSubmitting(false);
@@ -289,6 +350,12 @@ export function ReviewSession({
         return;
       }
 
+      if (e.key.toLowerCase() === "b" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        toggleScratchpad();
+        return;
+      }
+
       if (!revealed && (e.key === " " || e.key === "Enter")) {
         e.preventDefault();
         setRevealed(true);
@@ -322,6 +389,7 @@ export function ReviewSession({
     handleRate,
     handlePostpone,
     handleUndo,
+    toggleScratchpad,
     undoStack.length,
     onExit,
   ]);
@@ -467,6 +535,21 @@ export function ReviewSession({
 
             <button
               type="button"
+              onClick={toggleScratchpad}
+              title="Borrador en blanco antes de revelar (B)"
+              className={cn(
+                "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors",
+                scratchpadEnabled
+                  ? "bg-accent/15 border-accent/35 text-accent"
+                  : "bg-surface border-white/[0.08] text-label-2 hover:text-label hover:bg-white/[0.06]",
+              )}
+            >
+              <PenLine className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Borrador</span>
+            </button>
+
+            <button
+              type="button"
               disabled={submitting}
               onClick={() => void handlePostpone()}
               title="Posponer 1 día (S)"
@@ -598,17 +681,80 @@ export function ReviewSession({
 
                 {/* Reverso (cuando se revela) */}
                 {revealed && (
-                  <div className="px-6 sm:px-9 py-7 sm:py-8 border-t border-white/[0.08] bg-elevated/45 animate-fade-in">
-                    <div className="text-[11px] uppercase tracking-wider text-accent/90 mb-3">
-                      Respuesta
+                  <div className="px-6 sm:px-9 py-7 sm:py-8 border-t border-white/[0.08] bg-elevated/45 animate-fade-in space-y-5">
+                    {scratchpadText.trim() && (
+                      <div className="rounded-xl bg-canvas/70 border border-white/[0.07] px-4 py-3 space-y-1">
+                        <div className="text-[10.5px] font-mono uppercase tracking-wider text-label-3">
+                          Tu intento en blanco
+                        </div>
+                        <p className="text-[13px] text-label-2 whitespace-pre-wrap leading-relaxed">
+                          {scratchpadText}
+                        </p>
+                      </div>
+                    )}
+
+                    <div>
+                      <div className="text-[11px] uppercase tracking-wider text-accent/90 mb-3">
+                        Respuesta
+                      </div>
+                      <FlashcardContent
+                        content={currentCard.back}
+                        className="text-[1.02rem] sm:text-[1.08rem] leading-relaxed"
+                      />
                     </div>
-                    <FlashcardContent
-                      content={currentCard.back}
-                      className="text-[1.02rem] sm:text-[1.08rem] leading-relaxed"
-                    />
                   </div>
                 )}
               </>
+            )}
+
+            {/* Borrador en blanco opcional antes de revelar */}
+            {scratchpadEnabled && !revealed && (
+              <div className="px-6 sm:px-9 pb-6 pt-1">
+                <textarea
+                  value={scratchpadText}
+                  onChange={(e) => setScratchpadText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      setRevealed(true);
+                    }
+                  }}
+                  rows={3}
+                  placeholder="Escribe tu respuesta, pasos o esquema en blanco antes de revelar… (⌘/Ctrl+Enter para revelar)"
+                  className="w-full rounded-xl bg-canvas/80 border border-white/[0.08] px-3.5 py-2.5 text-[13px] text-label placeholder:text-label-3 focus:outline-none focus:border-accent/50 resize-y leading-relaxed"
+                />
+              </div>
+            )}
+
+            {/* Etiquetado rápido de fallo tras revelar */}
+            {revealed && (
+              <div className="px-5 sm:px-7 py-2.5 border-t border-white/[0.06] bg-canvas/45 flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-label-3">
+                  <Tag className="w-3 h-3" />
+                  <span>Registrar causa si fallaste:</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {ERROR_TAGS.map(({ tag, label }) => {
+                    const active = currentCard.tags.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleToggleErrorTag(tag)}
+                        className={cn(
+                          "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                          active
+                            ? "bg-sys-red/15 border-sys-red/35 text-sys-red"
+                            : "bg-surface border-white/[0.08] text-label-3 hover:text-label-2",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </div>
 
@@ -655,7 +801,7 @@ export function ReviewSession({
                   })}
                 </div>
                 <div className="text-center text-[11.5px] text-label-3 hidden sm:flex items-center justify-center gap-3">
-                  <span>Atajos: 1–4 valorar · Espacio Bien · Z Deshacer · S Posponer 1d</span>
+                  <span>Atajos: 1–4 valorar · Espacio Bien · B Borrador · Z Deshacer · S Posponer 1d</span>
                   <button
                     type="button"
                     onClick={() => setRevealed(false)}

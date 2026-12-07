@@ -15,6 +15,7 @@ import {
   LoaderCircle,
   PanelRight,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Wallet,
@@ -32,6 +33,7 @@ import { createDemoEmails, createDemoEvents } from "@/lib/google-demo";
 import { ensureSeed } from "@/lib/seed";
 import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
 import { LocalRepository } from "@/lib/storage-local";
+import { useStudyRhythm } from "@/lib/study-rhythm";
 import { getSupabase } from "@/lib/supabase-client";
 import type {
   Account,
@@ -125,6 +127,8 @@ export function BriefingWorkspace() {
   const [mobileAiOpen, setMobileAiOpen] = useState(false);
   const [selectedNews, setSelectedNews] = useState<BriefingNewsItem | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const { examShield, toggleExamShield } = useStudyRhythm();
+  const [revealDuringShield, setRevealDuringShield] = useState(false);
   const [saveModal, setSaveModal] = useState<{
     open: boolean;
     item: BriefingNewsItem | null;
@@ -372,6 +376,8 @@ export function BriefingWorkspace() {
 
   const quotes = quotesData?.quotes ?? {};
   const items = briefing?.items ?? [];
+  const showDistractions = !examShield || revealDuringShield;
+  const examSoon = Boolean(nextExam && nextExam.days <= 5);
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-base">
@@ -379,7 +385,7 @@ export function BriefingWorkspace() {
       <header className="h-11 shrink-0 flex items-center justify-between gap-2 px-4 border-b border-white/[0.06] bg-canvas/80">
         <div className="flex items-center gap-2.5 min-w-0">
           <h1 className="text-[13.5px] font-semibold text-label truncate">Morning Briefing</h1>
-          {briefing && (
+          {briefing && showDistractions && (
             <span className="hidden sm:inline text-[11px] font-mono text-label-3 truncate">
               {briefing.sourcesUsed} fuentes ·{" "}
               {briefing.aiGenerated ? "Curación IA" : "Edición RSS"}
@@ -391,6 +397,34 @@ export function BriefingWorkspace() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (examShield) setRevealDuringShield(false);
+              toggleExamShield();
+            }}
+            title={
+              examShield
+                ? "Modo Blindaje activo: silencia noticias y mercados en épocas de examen"
+                : "Activar Modo Blindaje de Exámenes para centrar el inicio en estudio y agenda"
+            }
+            className={cn(
+              "relative inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors",
+              examShield
+                ? "bg-sys-purple/18 border-sys-purple/40 text-sys-purple"
+                : "bg-surface border-white/[0.07] text-label-2 hover:text-label",
+            )}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Blindaje Examen</span>
+            {!examShield && examSoon && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-sys-orange"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -454,13 +488,19 @@ export function BriefingWorkspace() {
                 </h2>
               </header>
 
-              {/* Franja compacta de Pulso Diario (3 tarjetas clicables) */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {/* Tarjeta 1: Pulso Económico */}
-                <Link
-                  href="/economia"
-                  className="group rounded-xl bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.14] p-4 transition-colors flex flex-col justify-between gap-3"
-                >
+              {/* Franja compacta de Pulso Diario */}
+              <div
+                className={cn(
+                  "grid grid-cols-1 gap-3",
+                  showDistractions ? "md:grid-cols-3" : "md:grid-cols-2",
+                )}
+              >
+                {/* Tarjeta 1: Pulso Económico (oculta bajo Blindaje salvo que el usuario lo muestre) */}
+                {showDistractions && (
+                  <Link
+                    href="/economia"
+                    className="group rounded-xl bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.14] p-4 transition-colors flex flex-col justify-between gap-3"
+                  >
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.1em] text-label-3">
                       <Wallet className="w-3.5 h-3.5 text-accent" />
@@ -501,6 +541,7 @@ export function BriefingWorkspace() {
                     </div>
                   </div>
                 </Link>
+                )}
 
                 {/* Tarjeta 2: Estudio (Repaso diario + Próximo examen) */}
                 <div className="group rounded-xl bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.14] p-4 transition-colors flex flex-col justify-between gap-3">
@@ -704,8 +745,64 @@ export function BriefingWorkspace() {
               </div>
             </section>
 
-            {/* 2. Síntesis ejecutiva del día */}
-            <section className="rounded-xl bg-surface border border-white/[0.07] p-5 space-y-2.5">
+            {!showDistractions ? (
+              <section className="rounded-xl bg-surface border border-sys-purple/25 p-6 sm:p-7 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.12em] text-sys-purple">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Modo Blindaje de Exámenes activo</span>
+                    </div>
+                    <h3 className="text-[17px] font-semibold text-label">
+                      Noticias y mercados silenciados para proteger tu foco.
+                    </h3>
+                    <p className="text-[13px] text-label-2 leading-relaxed">
+                      {nextExam
+                        ? `Próximo hito: ${nextExam.exam.title} (${formatExamCountdown(nextExam.days)}). `
+                        : ""}
+                      {dueFlashcardsCount > 0
+                        ? `Tienes ${dueFlashcardsCount} ${dueFlashcardsCount === 1 ? "tarjeta pendiente" : "tarjetas pendientes"} para consolidar hoy.`
+                        : "Tus repasos están al día; aprovecha para un simulacro PAU o avanzar temario."}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <Link
+                    href={dueFlashcardsCount > 0 ? "/flashcards?autostart=1" : "/estudio?tab=exams"}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2 text-[13px] font-semibold text-white transition-colors"
+                  >
+                    <span>
+                      {dueFlashcardsCount > 0 ? "Empezar repaso de hoy" : "Ir a Exámenes y PAU"}
+                    </span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </Link>
+
+                  <button
+                    type="button"
+                    onClick={() => setRevealDuringShield(true)}
+                    className="text-[12px] text-label-3 hover:text-label-2 transition-colors"
+                  >
+                    Mostrar noticias y mercados igualmente
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <>
+                {examShield && revealDuringShield && (
+                  <div className="flex items-center justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setRevealDuringShield(false)}
+                      className="text-[11.5px] font-mono text-sys-purple hover:opacity-80 transition-opacity"
+                    >
+                      Volver a ocultar noticias y mercados
+                    </button>
+                  </div>
+                )}
+
+                {/* 2. Síntesis ejecutiva del día */}
+                <section className="rounded-xl bg-surface border border-white/[0.07] p-5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.12em] text-label-3">
                   <Sparkles className="w-3.5 h-3.5 text-accent" />
@@ -878,6 +975,8 @@ export function BriefingWorkspace() {
                 </div>
               )}
             </section>
+              </>
+            )}
           </div>
         </div>
 

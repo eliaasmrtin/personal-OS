@@ -5,16 +5,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
   CornerDownLeft,
+  Download,
   FileText,
   Folder,
+  GraduationCap,
+  Layers,
   LoaderCircle,
+  Play,
   Search,
+  ShieldCheck,
   Sparkles,
   StickyNote,
   X,
 } from "lucide-react";
 import { GLOBAL_CHAT_QUERY_EVENT } from "@/components/chat/GlobalChatWorkspace";
 import { SubjectIcon } from "@/components/study/subject-catalog";
+import { exportFullBackup, resolveActiveRepository } from "@/lib/backup";
 import {
   dispatchOpenStudyFile,
   searchStudyFiles,
@@ -24,10 +30,9 @@ import {
   type StudyFileSearchResult,
 } from "@/lib/file-search";
 import { ensureSeed } from "@/lib/seed";
-import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
-import { LocalRepository } from "@/lib/storage-local";
-import { getSupabase } from "@/lib/supabase-client";
-import type { Note, PdfDocument, StudyFolder, Subject } from "@/lib/types";
+import type { Repository } from "@/lib/storage";
+import { useStudyRhythm } from "@/lib/study-rhythm";
+import type { Flashcard, Note, PdfDocument, StudyFolder, Subject } from "@/lib/types";
 import { cn, formatBytes, formatRelative } from "@/lib/utils";
 
 interface FileSearchModalProps {
@@ -38,6 +43,7 @@ interface FileSearchModalProps {
 const TYPE_FILTERS: { id: StudyFileFilter; label: string }[] = [
   { id: "all", label: "Todos" },
   { id: "note", label: "Apuntes" },
+  { id: "flashcard", label: "Flashcards" },
   { id: "pdf", label: "PDFs" },
   { id: "folder", label: "Carpetas" },
 ];
@@ -77,6 +83,10 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
   const [folders, setFolders] = useState<StudyFolder[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [pdfs, setPdfs] = useState<PdfDocument[]>([]);
+  const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const { examShield, toggleExamShield } = useStudyRhythm();
+  const repoRef = useRef<Repository | null>(null);
 
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<StudyFileFilter>("all");
@@ -91,21 +101,16 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
 
     async function load() {
       try {
-        let activeRepo: Repository;
-        if (isSupabaseConfigured()) {
-          const sb = getSupabase();
-          const { data } = (await sb?.auth.getSession()) ?? { data: { session: null } };
-          activeRepo = data.session ? await getRepository() : new LocalRepository();
-        } else {
-          activeRepo = await getRepository();
-        }
+        const activeRepo = await resolveActiveRepository();
+        repoRef.current = activeRepo;
 
         await ensureSeed(activeRepo).catch(() => undefined);
-        const [subjectList, folderList, noteList, pdfList] = await Promise.all([
+        const [subjectList, folderList, noteList, pdfList, cardList] = await Promise.all([
           activeRepo.listSubjects(),
           activeRepo.listAllFolders().catch(() => [] as StudyFolder[]),
           activeRepo.listAllNotes(),
           activeRepo.listAllPdfs().catch(() => [] as PdfDocument[]),
+          activeRepo.listFlashcards().catch(() => [] as Flashcard[]),
         ]);
 
         if (!active) return;
@@ -113,6 +118,7 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
         setFolders(folderList);
         setNotes(noteList);
         setPdfs(pdfList);
+        setFlashcards(cardList);
       } catch (err) {
         if (!active) return;
         setErrorMsg(err instanceof Error ? err.message : "No se pudieron cargar los archivos.");
@@ -141,12 +147,13 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
         folders,
         notes,
         pdfs,
+        flashcards,
         query,
         typeFilter,
         subjectFilter,
         limit: 50,
       }),
-    [subjects, folders, notes, pdfs, query, typeFilter, subjectFilter],
+    [subjects, folders, notes, pdfs, flashcards, query, typeFilter, subjectFilter],
   );
 
   // Asegurar que activeIndex se mantiene dentro de rango
@@ -160,9 +167,16 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
 
   const openResult = useCallback(
     (item: StudyFileSearchResult) => {
+      if (item.kind === "flashcard" && !item.noteId) {
+        onClose();
+        router.push("/flashcards");
+        return;
+      }
+
       const params = new URLSearchParams();
       params.set("subject", item.subjectId);
       if (item.kind === "note") params.set("note", item.id);
+      else if (item.kind === "flashcard" && item.noteId) params.set("note", item.noteId);
       else if (item.kind === "pdf") params.set("pdf", item.id);
       else params.set("folder", item.id);
 
@@ -173,7 +187,12 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
         window.history.replaceState(null, "", targetUrl);
         dispatchOpenStudyFile({
           subjectId: item.subjectId,
-          noteId: item.kind === "note" ? item.id : null,
+          noteId:
+            item.kind === "note"
+              ? item.id
+              : item.kind === "flashcard"
+                ? item.noteId ?? null
+                : null,
           pdfId: item.kind === "pdf" ? item.id : null,
           folderId: item.kind === "folder" ? item.id : item.folderId,
         });
@@ -183,6 +202,17 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
     },
     [onClose, pathname, router],
   );
+
+  async function handleQuickBackup() {
+    setBackupNotice("Exportando…");
+    try {
+      const repo = repoRef.current ?? (await resolveActiveRepository());
+      const res = await exportFullBackup(repo);
+      setBackupNotice(`Backup descargado (${res.counts.notes} apuntes, ${res.counts.flashcards} cards)`);
+    } catch {
+      setBackupNotice("Error al exportar backup");
+    }
+  }
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -363,6 +393,66 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
             <ChevronRight className="w-3.5 h-3.5 text-accent shrink-0" />
           </button>
 
+          {/* Acciones rápidas de productividad */}
+          {(() => {
+            const normQ = query.trim().toLowerCase();
+            const showActions =
+              !normQ ||
+              ["repasar", "pendientes", "examen", "pau", "blindaje", "foco", "backup", "exportar"].some(
+                (kw) => kw.includes(normQ) || normQ.includes(kw),
+              );
+            if (!showActions) return null;
+            return (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    router.push("/flashcards?autostart=1");
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] px-2.5 py-1.5 text-[11.5px] font-medium text-label-2 hover:text-label transition-colors"
+                >
+                  <Play className="w-3 h-3 text-accent shrink-0" />
+                  <span className="truncate">Repasar pendientes</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    router.push("/estudio?tab=exams");
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] px-2.5 py-1.5 text-[11.5px] font-medium text-label-2 hover:text-label transition-colors"
+                >
+                  <GraduationCap className="w-3 h-3 text-sys-purple shrink-0" />
+                  <span className="truncate">Exámenes y PAU</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleExamShield()}
+                  className={cn(
+                    "flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
+                    examShield
+                      ? "bg-sys-purple/18 border-sys-purple/35 text-sys-purple"
+                      : "bg-surface hover:bg-elevated border-white/[0.07] text-label-2 hover:text-label",
+                  )}
+                >
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {examShield ? "Blindaje: ON" : "Blindaje Examen"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleQuickBackup()}
+                  className="flex items-center gap-1.5 rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] px-2.5 py-1.5 text-[11.5px] font-medium text-label-2 hover:text-label transition-colors"
+                >
+                  <Download className="w-3 h-3 text-sys-green shrink-0" />
+                  <span className="truncate">{backupNotice ?? "Backup JSON"}</span>
+                </button>
+              </div>
+            );
+          })()}
+
           {errorMsg ? (
             <div className="py-10 px-4 text-center text-[13px] text-sys-red">{errorMsg}</div>
           ) : loading && subjects.length === 0 ? (
@@ -413,13 +503,17 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
                           ? "bg-sys-orange/15 text-sys-orange"
                           : item.kind === "folder"
                             ? "bg-accent/15 text-accent"
-                            : "bg-white/[0.06] text-label-2",
+                            : item.kind === "flashcard"
+                              ? "bg-sys-purple/15 text-sys-purple"
+                              : "bg-white/[0.06] text-label-2",
                       )}
                     >
                       {item.kind === "pdf" ? (
                         <FileText className="w-3.5 h-3.5" />
                       ) : item.kind === "folder" ? (
                         <Folder className="w-3.5 h-3.5" />
+                      ) : item.kind === "flashcard" ? (
+                        <Layers className="w-3.5 h-3.5" />
                       ) : (
                         <StickyNote className="w-3.5 h-3.5" />
                       )}
@@ -497,7 +591,7 @@ function FileSearchDialog({ onClose }: { onClose: () => void }) {
               <kbd className="font-mono text-label-2">Esc</kbd> cerrar
             </span>
           </div>
-          <span>Apuntes, PDFs y carpetas</span>
+          <span>Apuntes, flashcards, PDFs y carpetas</span>
         </div>
       </div>
     </div>

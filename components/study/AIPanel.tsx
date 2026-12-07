@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertCircle,
   Brain,
@@ -62,6 +62,26 @@ interface AIPanelProps {
   onClose?: () => void;
 }
 
+const SOCRATIC_KEY = "pos:study-socratic-mode";
+const SOCRATIC_EVENT = "pos:study-socratic-change";
+
+function subscribeSocratic(cb: () => void) {
+  window.addEventListener("storage", cb);
+  window.addEventListener(SOCRATIC_EVENT, cb);
+  return () => {
+    window.removeEventListener("storage", cb);
+    window.removeEventListener(SOCRATIC_EVENT, cb);
+  };
+}
+
+function getSocraticSnapshot(): boolean {
+  try {
+    return window.localStorage.getItem(SOCRATIC_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
 export function AIPanel({
   repo,
   subjectName,
@@ -93,6 +113,17 @@ export function AIPanel({
   const [streaming, setStreaming] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [rememberedIds, setRememberedIds] = useState<Set<string>>(new Set());
+
+  const socraticMode = useSyncExternalStore(subscribeSocratic, getSocraticSnapshot, () => true);
+
+  function updateSocraticMode(next: boolean) {
+    try {
+      window.localStorage.setItem(SOCRATIC_KEY, next ? "1" : "0");
+      window.dispatchEvent(new Event(SOCRATIC_EVENT));
+    } catch {
+      // ignore
+    }
+  }
 
   const {
     conversations,
@@ -209,8 +240,10 @@ export function AIPanel({
   }
 
   async function sendMessage(text: string, opts?: { action?: StudyAction; label?: string }) {
-    const trimmed = text.trim();
-    const currentDrafts = opts?.action ? [] : drafts;
+    const isGradeAction = opts?.action === "grade_attempt";
+    const typedInput = input.trim();
+    const trimmed = isGradeAction && typedInput ? typedInput : text.trim();
+    const currentDrafts = !opts?.action || isGradeAction ? drafts : [];
     if ((!trimmed && currentDrafts.length === 0) || streaming) return;
 
     setAttachError(null);
@@ -246,7 +279,7 @@ export function AIPanel({
       const history = [...messages, userMsg];
 
       setMessages([...history, { id: assistantId, role: "assistant", content: "" }]);
-      if (!opts?.action) {
+      if (!opts?.action || isGradeAction) {
         setInput("");
         setDrafts([]);
       }
@@ -286,6 +319,7 @@ export function AIPanel({
           content: m.content || (m.attachments?.length ? "Analiza los archivos adjuntos." : ""),
         })),
         action: opts?.action,
+        socraticMode,
         selection: selection || undefined,
         subjectName,
         catalog,
@@ -491,16 +525,56 @@ export function AIPanel({
           </div>
         </div>
 
-        <ModelSelector
-          variant="pill"
-          align="left"
-          models={models}
-          modelId={modelId}
-          thinkingLevel={thinkingLevel}
-          onSelectModel={setModelId}
-          onSelectThinking={setThinkingLevel}
-          disabled={streaming}
-        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <ModelSelector
+            variant="pill"
+            align="left"
+            models={models}
+            modelId={modelId}
+            thinkingLevel={thinkingLevel}
+            onSelectModel={setModelId}
+            onSelectThinking={setThinkingLevel}
+            disabled={streaming}
+          />
+
+          <div
+            role="group"
+            aria-label="Modo pedagógico"
+            title={
+              socraticMode
+                ? "Modo Activo (socrático): exige tu intento y da pistas antes de revelar la solución."
+                : "Modo Directo: entrega explicaciones y resoluciones completas al instante."
+            }
+            className="inline-flex items-center rounded-lg bg-surface p-0.5 border border-white/[0.08] shrink-0"
+          >
+            <button
+              type="button"
+              disabled={streaming}
+              onClick={() => updateSocraticMode(true)}
+              className={cn(
+                "rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                socraticMode
+                  ? "bg-accent/20 text-accent"
+                  : "text-label-3 hover:text-label-2",
+              )}
+            >
+              Activo
+            </button>
+            <button
+              type="button"
+              disabled={streaming}
+              onClick={() => updateSocraticMode(false)}
+              className={cn(
+                "rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                !socraticMode
+                  ? "bg-elevated-2 text-label"
+                  : "text-label-3 hover:text-label-2",
+              )}
+            >
+              Directo
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Aviso si falta GEMINI_API_KEY */}
@@ -574,18 +648,29 @@ export function AIPanel({
 
       {/* Acciones rápidas en 1 clic */}
       <div className="px-3 py-2.5 border-b border-white/[0.06] grid grid-cols-2 gap-1.5">
-        {QUICK_ACTIONS.map((qa) => (
-          <button
-            key={qa.id}
-            type="button"
-            disabled={streaming || (!note && !selectedPdf)}
-            onClick={() => sendMessage(qa.userText, { action: qa.id, label: qa.label })}
-            title={qa.label}
-            className="rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.13] disabled:opacity-40 disabled:pointer-events-none px-2.5 py-2 text-left text-[11.5px] font-medium text-label-2 hover:text-label transition-colors leading-snug"
-          >
-            {qa.label}
-          </button>
-        ))}
+        {QUICK_ACTIONS.map((qa) => {
+          const canRun =
+            qa.id === "grade_attempt"
+              ? Boolean(note || selectedPdf || selection.trim() || drafts.length > 0 || input.trim())
+              : Boolean(note || selectedPdf);
+          return (
+            <button
+              key={qa.id}
+              type="button"
+              disabled={streaming || !canRun}
+              onClick={() =>
+                sendMessage(
+                  qa.id === "grade_attempt" && input.trim() ? input.trim() : qa.userText,
+                  { action: qa.id, label: qa.label },
+                )
+              }
+              title={qa.label}
+              className="rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.13] disabled:opacity-40 disabled:pointer-events-none px-2.5 py-2 text-left text-[11.5px] font-medium text-label-2 hover:text-label transition-colors leading-snug"
+            >
+              {qa.label}
+            </button>
+          );
+        })}
       </div>
 
       {/* Historial de consulta */}

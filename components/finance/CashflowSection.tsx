@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Download, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Download, Pencil, Plus, Trash2 } from "lucide-react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Modal } from "@/components/ui/Modal";
 import {
@@ -17,6 +17,7 @@ import type {
   TransactionType,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useChartCollapsed } from "./chart-collapse";
 import { Money } from "./PrivacyValue";
 
 interface CashflowSectionProps {
@@ -218,6 +219,7 @@ export function CashflowSection({
   const [month, setMonth] = useState(currentMonthStr);
   const [filterCat, setFilterCat] = useState<string>("all");
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [chartCollapsed, toggleChartCollapsed] = useChartCollapsed("cashflow");
 
   const effectiveAccountId =
     accountId && accounts.some((a) => a.id === accountId) ? accountId : (accounts[0]?.id ?? "");
@@ -584,10 +586,29 @@ export function CashflowSection({
 
         {/* Gráfico de barras por categorías */}
         <div className="lg:col-span-5 rounded-xl bg-surface border border-white/[0.08] p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-[11px] font-mono uppercase tracking-[0.12em] text-label-3">
               Gastos por categoría ({month})
             </h3>
+            <button
+              type="button"
+              onClick={toggleChartCollapsed}
+              aria-expanded={!chartCollapsed}
+              title={chartCollapsed ? "Expandir gráfico" : "Encoger gráfico"}
+              className="inline-flex items-center gap-1 rounded-md bg-canvas hover:bg-elevated border border-white/[0.08] px-2 py-0.5 text-[11px] font-medium text-label-2 hover:text-label transition-colors"
+            >
+              {chartCollapsed ? (
+                <>
+                  <ChevronDown className="w-3 h-3" />
+                  <span>Expandir</span>
+                </>
+              ) : (
+                <>
+                  <ChevronUp className="w-3 h-3" />
+                  <span>Encoger</span>
+                </>
+              )}
+            </button>
           </div>
 
           {categoryBreakdown.length === 0 ? (
@@ -596,47 +617,54 @@ export function CashflowSection({
             </div>
           ) : (
             <div className="space-y-3 flex-1 flex flex-col justify-between">
-              <div className="h-52 w-full min-w-0">
-                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                  <BarChart
-                    data={categoryBreakdown}
-                    layout="vertical"
-                    margin={{ top: 4, right: 12, left: 0, bottom: 4 }}
-                  >
-                    <XAxis type="number" hide />
-                    <YAxis
-                      type="category"
-                      dataKey="name"
-                      width={86}
-                      axisLine={false}
-                      tickLine={false}
-                      tick={{ fill: "rgba(235,235,245,0.65)", fontSize: 11.5 }}
-                    />
-                    <Tooltip
-                      cursor={{ fill: "rgba(255,255,255,0.03)" }}
-                      formatter={(val) =>
-                        privacy ? "•••• €" : formatEur(typeof val === "number" ? val : Number(val))
-                      }
-                      contentStyle={{
-                        backgroundColor: "#1C1C1E",
-                        border: "1px solid rgba(255,255,255,0.1)",
-                        borderRadius: "8px",
-                        fontSize: "12px",
-                        color: "#fff",
-                      }}
-                    />
-                    <Bar
-                      dataKey="total"
-                      fill="#0A84FF"
-                      radius={[0, 4, 4, 0]}
-                      barSize={14}
-                      isAnimationActive={false}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+              {!chartCollapsed && (
+                <div className="h-52 w-full min-w-0">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                    <BarChart
+                      data={categoryBreakdown}
+                      layout="vertical"
+                      margin={{ top: 4, right: 12, left: 0, bottom: 4 }}
+                    >
+                      <XAxis type="number" hide />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        width={86}
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: "rgba(235,235,245,0.65)", fontSize: 11.5 }}
+                      />
+                      <Tooltip
+                        cursor={{ fill: "rgba(255,255,255,0.03)" }}
+                        formatter={(val) =>
+                          privacy ? "•••• €" : formatEur(typeof val === "number" ? val : Number(val))
+                        }
+                        contentStyle={{
+                          backgroundColor: "#1C1C1E",
+                          border: "1px solid rgba(255,255,255,0.1)",
+                          borderRadius: "8px",
+                          fontSize: "12px",
+                          color: "#fff",
+                        }}
+                      />
+                      <Bar
+                        dataKey="total"
+                        fill="#0A84FF"
+                        radius={[0, 4, 4, 0]}
+                        barSize={14}
+                        isAnimationActive={false}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
 
-              <div className="divide-y divide-white/[0.05] pt-2 border-t border-white/[0.06]">
+              <div
+                className={cn(
+                  "divide-y divide-white/[0.05]",
+                  !chartCollapsed && "pt-2 border-t border-white/[0.06]",
+                )}
+              >
                 {categoryBreakdown.map((item) => {
                   const share = monthExpense > 0 ? (item.total / monthExpense) * 100 : 0;
                   return (

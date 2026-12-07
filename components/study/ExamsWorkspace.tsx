@@ -28,6 +28,11 @@ import {
   formatExamCountdown,
   formatExamDateLabel,
 } from "@/lib/exam-scheduler";
+import {
+  STUDY_ENERGY_META,
+  STUDY_ENERGY_MODES,
+  useStudyRhythm,
+} from "@/lib/study-rhythm";
 import type { Repository } from "@/lib/storage";
 import type {
   Exam,
@@ -117,6 +122,7 @@ export function ExamsWorkspace({
   });
   const [deletingExam, setDeletingExam] = useState<Exam | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const { energyMode, setEnergyMode } = useStudyRhythm();
   const [calendarNotice, setCalendarNotice] = useState<{
     examId: string;
     kind: "ok" | "auth" | "err";
@@ -126,8 +132,8 @@ export function ExamsWorkspace({
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
 
   const plans = useMemo(
-    () => exams.map((exam) => analyzeExam(exam, flashcards)),
-    [exams, flashcards],
+    () => exams.map((exam) => analyzeExam(exam, flashcards, undefined, energyMode)),
+    [exams, flashcards, energyMode],
   );
 
   const pauSummary = useMemo(
@@ -294,6 +300,31 @@ export function ExamsWorkspace({
                 <GraduationCap className="w-3.5 h-3.5" />
                 <span>Centro PAU ({pauSummary.pauExams.length})</span>
               </button>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Energía del día"
+              className="inline-flex items-center rounded-xl bg-surface p-0.5 border border-white/[0.08]"
+            >
+              {STUDY_ENERGY_MODES.map((m) => {
+                const meta = STUDY_ENERGY_META[m];
+                const active = energyMode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setEnergyMode(m)}
+                    title={meta.subtitle}
+                    className={cn(
+                      "rounded-[10px] px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
+                      active ? "bg-elevated-2 text-label" : "text-label-3 hover:text-label-2",
+                    )}
+                  >
+                    {meta.label}
+                  </button>
+                );
+              })}
             </div>
 
             <button

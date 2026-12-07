@@ -57,6 +57,30 @@ const LATEX_TEMPLATES: { label: string; preview: string; snippet: SnippetInserti
     },
   },
   {
+    label: "Determinante 3×3",
+    preview: "\\begin{vmatrix} ... \\end{vmatrix}",
+    snippet: {
+      before:
+        "\\begin{vmatrix}\n  a_{11} & a_{12} & a_{13} \\\\\n  a_{21} & a_{22} & a_{23} \\\\\n  a_{31} & a_{32} & a_{33}\n\\end{vmatrix}",
+      block: true,
+    },
+  },
+  {
+    label: "Vector (Física)",
+    preview: "\\vec{F} = m\\,\\vec{a}",
+    snippet: { before: "\\vec{", after: "}", placeholder: "F" },
+  },
+  {
+    label: "Código Python",
+    preview: "```python ... ```",
+    snippet: {
+      before: "```python\n",
+      after: "\n```",
+      placeholder: "def solve():\n    pass",
+      block: true,
+    },
+  },
+  {
     label: "Límite",
     preview: "\\lim_{x \\to 0} f(x)",
     snippet: { before: "\\lim_{x \\to 0} ", after: "", placeholder: "f(x)" },

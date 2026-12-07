@@ -29,6 +29,11 @@ import {
 } from "@/lib/flashcard-priority";
 import { isCardDue } from "@/lib/fsrs";
 import { flashcardTypeLabel } from "@/lib/remnote-parser";
+import {
+  STUDY_ENERGY_META,
+  STUDY_ENERGY_MODES,
+  useStudyRhythm,
+} from "@/lib/study-rhythm";
 import type { Repository } from "@/lib/storage";
 import type {
   Flashcard,
@@ -72,7 +77,16 @@ interface FlashcardsWorkspaceProps {
   onReviewModeChange: (active: boolean) => void;
 }
 
-type StateFilter = "all" | "due" | "new" | "learning" | "review";
+type StateFilter = "all" | "due" | "weak" | "new" | "learning" | "review";
+
+function isErrorOrWeakCard(card: Flashcard): boolean {
+  return (
+    card.lapses > 0 ||
+    card.difficulty >= 6.5 ||
+    card.state === "relearning" ||
+    card.tags.some((t) => t.startsWith("error-") || t === "trampa-pau")
+  );
+}
 
 export function FlashcardsWorkspace({
   repo,
@@ -112,6 +126,7 @@ export function FlashcardsWorkspace({
   const [remindersActive, setRemindersActive] = useState(false);
   const [deletingCard, setDeletingCard] = useState<Flashcard | null>(null);
   const autoStartedRef = useRef(false);
+  const { energyMode, setEnergyMode } = useStudyRhythm();
 
   useEffect(() => {
     let cancelled = false;
@@ -140,12 +155,14 @@ export function FlashcardsWorkspace({
     let due = 0;
     let fresh = 0;
     let learned = 0;
+    let weak = 0;
     for (const c of flashcards) {
       if (isCardDue(c, now)) due += 1;
       if (c.state === "new") fresh += 1;
       if (c.state === "review") learned += 1;
+      if (isErrorOrWeakCard(c)) weak += 1;
     }
-    return { total: flashcards.length, due, fresh, learned };
+    return { total: flashcards.length, due, fresh, learned, weak };
   }, [flashcards]);
 
   const deckStats = useMemo(() => {
@@ -216,6 +233,7 @@ export function FlashcardsWorkspace({
       }
       if (tagFilter !== "all" && !c.tags.includes(tagFilter)) return false;
       if (stateFilter === "due" && !isCardDue(c, now)) return false;
+      if (stateFilter === "weak" && !isErrorOrWeakCard(c)) return false;
       if (stateFilter === "new" && c.state !== "new") return false;
       if (
         stateFilter === "learning" &&
@@ -319,6 +337,23 @@ export function FlashcardsWorkspace({
   }
 
   const allDueCards = flashcards.filter((c) => isCardDue(c));
+  const sortedDueCards = sortCardsByPriority(allDueCards, notePriorities, cardPriorities);
+  const lightCappedDue =
+    energyMode === "light" && sortedDueCards.length > STUDY_ENERGY_META.light.maxQueue
+      ? [...sortedDueCards]
+          .sort((a, b) => {
+            const pa = getEffectiveCardPriority(a, notePriorities, cardPriorities);
+            const pb = getEffectiveCardPriority(b, notePriorities, cardPriorities);
+            if (pa === "exam" && pb !== "exam") return -1;
+            if (pb === "exam" && pa !== "exam") return 1;
+            const wa = isErrorOrWeakCard(a) ? 0 : 1;
+            const wb = isErrorOrWeakCard(b) ? 0 : 1;
+            if (wa !== wb) return wa - wb;
+            return 0;
+          })
+          .slice(0, STUDY_ENERGY_META.light.maxQueue)
+      : sortedDueCards;
+  const recommendedDueCards = energyMode === "light" ? lightCappedDue : sortedDueCards;
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto bg-base">
@@ -331,10 +366,43 @@ export function FlashcardsWorkspace({
             </h1>
             <p className="text-[13px] text-label-2 mt-0.5">
               Sincronizado con tus apuntes en sintaxis RemNote · Algoritmo FSRS-5
+              {energyMode === "light" && allDueCards.length > STUDY_ENERGY_META.light.maxQueue && (
+                <span className="text-sys-teal">
+                  {" "}
+                  · Modo Ligero ({recommendedDueCards.length} prioritarias de {allDueCards.length})
+                </span>
+              )}
             </p>
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
+            <div
+              role="group"
+              aria-label="Energía del día"
+              className="inline-flex items-center rounded-xl bg-surface p-0.5 border border-white/[0.08]"
+            >
+              {STUDY_ENERGY_MODES.map((m) => {
+                const meta = STUDY_ENERGY_META[m];
+                const active = energyMode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setEnergyMode(m)}
+                    title={meta.subtitle}
+                    className={cn(
+                      "rounded-[10px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                      active
+                        ? "bg-elevated-2 text-label"
+                        : "text-label-3 hover:text-label-2",
+                    )}
+                  >
+                    {meta.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <button
               type="button"
               onClick={() => setRemindersOpen(true)}
@@ -377,14 +445,23 @@ export function FlashcardsWorkspace({
 
             <button
               type="button"
-              disabled={allDueCards.length === 0}
-              onClick={() => startReview(allDueCards, "Todo pendiente hoy")}
+              disabled={recommendedDueCards.length === 0}
+              onClick={() =>
+                startReview(
+                  recommendedDueCards,
+                  energyMode === "light" && allDueCards.length > STUDY_ENERGY_META.light.maxQueue
+                    ? "Repaso Ligero (prioritarias)"
+                    : "Todo pendiente hoy",
+                )
+              }
               className="inline-flex items-center gap-2 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 px-4 py-2 text-[13px] font-semibold text-white shadow-lg shadow-accent/20 transition-colors"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               <span>
-                {allDueCards.length > 0
-                  ? `Estudiar todo pendiente (${allDueCards.length})`
+                {recommendedDueCards.length > 0
+                  ? energyMode === "light" && allDueCards.length > STUDY_ENERGY_META.light.maxQueue
+                    ? `Estudiar ${recommendedDueCards.length} prioritarias`
+                    : `Estudiar todo pendiente (${recommendedDueCards.length})`
                   : "Al día por hoy"}
               </span>
             </button>
@@ -580,6 +657,7 @@ export function FlashcardsWorkspace({
                   [
                     { id: "all", label: "Todas" },
                     { id: "due", label: "Pendientes" },
+                    { id: "weak", label: `Fallos / Débiles (${summary.weak})` },
                     { id: "new", label: "Nuevas" },
                     { id: "review", label: "Aprendidas" },
                   ] as const
@@ -591,7 +669,9 @@ export function FlashcardsWorkspace({
                     className={cn(
                       "rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors",
                       stateFilter === id
-                        ? "bg-elevated-2 text-label"
+                        ? id === "weak"
+                          ? "bg-sys-red/18 text-sys-red"
+                          : "bg-elevated-2 text-label"
                         : "text-label-2 hover:text-label",
                     )}
                   >

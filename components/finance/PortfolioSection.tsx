@@ -1,9 +1,28 @@
 "use client";
 
-import { Pencil, Plus, Trash2 } from "lucide-react";
-import { ASSET_CATEGORY_MAP, formatNativePrice, formatPct } from "@/lib/finance-catalog";
-import type { MarketQuote, PortfolioPosition } from "@/lib/types";
+import { useEffect, useMemo, useState } from "react";
+import { ChevronDown, ChevronUp, LoaderCircle, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
+  ASSET_CATEGORY_MAP,
+  formatEur,
+  formatNativePrice,
+  formatPct,
+} from "@/lib/finance-catalog";
+import type { AssetDetail, ChartRange, MarketQuote, PortfolioPosition } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useChartCollapsed } from "./chart-collapse";
 import { Money } from "./PrivacyValue";
 
 interface PortfolioSectionProps {
@@ -16,6 +35,21 @@ interface PortfolioSectionProps {
   onDelete: (pos: PortfolioPosition) => void;
 }
 
+type PortfolioChartMode = "distribution" | "evolution";
+
+const EVOLUTION_RANGES: ChartRange[] = ["1M", "3M", "6M", "1A", "5A"];
+
+const PORTFOLIO_PALETTE = [
+  "#0A84FF",
+  "#BF5AF2",
+  "#FFD60A",
+  "#30D158",
+  "#64D2FF",
+  "#FF9F0A",
+  "#FF453A",
+  "#AC8E68",
+] as const;
+
 export function PortfolioSection({
   positions,
   quotes,
@@ -25,23 +59,155 @@ export function PortfolioSection({
   onEdit,
   onDelete,
 }: PortfolioSectionProps) {
-  const enriched = positions.map((pos) => {
-    const q = quotes[pos.ticker];
-    const unitPriceEur = q?.priceEur ?? pos.avgBuyPriceEur;
-    const currentValue = pos.shares * unitPriceEur;
-    const costBasis = pos.shares * pos.avgBuyPriceEur;
-    const pnl = currentValue - costBasis;
-    const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
-    const dayPct = q?.changePercent ?? 0;
+  const [chartCollapsed, toggleChartCollapsed] = useChartCollapsed("portfolio");
+  const [chartMode, setChartMode] = useState<PortfolioChartMode>("distribution");
+  const [evoRange, setEvoRange] = useState<ChartRange>("6M");
+  const [evoState, setEvoState] = useState<{
+    key: string;
+    seriesByTicker: Record<string, AssetDetail>;
+  } | null>(null);
 
-    return { pos, q, unitPriceEur, currentValue, costBasis, pnl, pnlPct, dayPct };
-  });
+  const enriched = useMemo(() => {
+    const usedColors = new Set<string>();
+    return positions.map((pos, idx) => {
+      const q = quotes[pos.ticker];
+      const unitPriceEur = q?.priceEur ?? pos.avgBuyPriceEur;
+      const currentValue = pos.shares * unitPriceEur;
+      const costBasis = pos.shares * pos.avgBuyPriceEur;
+      const pnl = currentValue - costBasis;
+      const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
+      const dayPct = q?.changePercent ?? 0;
+
+      const preferredColor = ASSET_CATEGORY_MAP[pos.category].color;
+      let color = preferredColor;
+      if (usedColors.has(color)) {
+        const unused = PORTFOLIO_PALETTE.find((c) => !usedColors.has(c));
+        color = unused ?? PORTFOLIO_PALETTE[idx % PORTFOLIO_PALETTE.length];
+      }
+      usedColors.add(color);
+
+      return { pos, q, unitPriceEur, currentValue, costBasis, pnl, pnlPct, dayPct, color };
+    });
+  }, [positions, quotes]);
 
   const totalValue = enriched.reduce((sum, r) => sum + r.currentValue, 0);
   const totalCost = enriched.reduce((sum, r) => sum + r.costBasis, 0);
 
   const totalPnl = totalValue - totalCost;
   const totalPnlPct = totalCost > 0 ? (totalPnl / totalCost) * 100 : 0;
+
+  const uniqueTickers = useMemo(
+    () => Array.from(new Set(positions.map((p) => p.ticker))),
+    [positions],
+  );
+  const evolutionKey = `${uniqueTickers.join(",")}:${evoRange}`;
+  const isFetchingEvo =
+    chartMode === "evolution" &&
+    !chartCollapsed &&
+    uniqueTickers.length > 0 &&
+    evoState?.key !== evolutionKey;
+
+  useEffect(() => {
+    if (chartMode !== "evolution" || chartCollapsed || uniqueTickers.length === 0) return;
+
+    let active = true;
+    const controller = new AbortController();
+
+    Promise.allSettled(
+      uniqueTickers.map(async (ticker) => {
+        const res = await fetch(
+          `/api/finance/chart?symbol=${encodeURIComponent(ticker)}&range=${evoRange}`,
+          { signal: controller.signal },
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const detail = (await res.json()) as AssetDetail;
+        return { ticker, detail };
+      }),
+    )
+      .then((results) => {
+        if (!active) return;
+        const map: Record<string, AssetDetail> = {};
+        for (const res of results) {
+          if (res.status === "fulfilled" && res.value.detail.points.length >= 2) {
+            map[res.value.ticker] = res.value.detail;
+          }
+        }
+        setEvoState({ key: evolutionKey, seriesByTicker: map });
+      })
+      .catch(() => {
+        // abort or transient failure
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [chartMode, chartCollapsed, uniqueTickers, evoRange, evolutionKey]);
+
+  const pieSlices = useMemo(
+    () =>
+      enriched
+        .filter((r) => r.currentValue > 0)
+        .map((r) => ({
+          id: r.pos.id,
+          ticker: r.pos.ticker,
+          name: r.pos.name,
+          value: r.currentValue,
+          weightPct: totalValue > 0 ? (r.currentValue / totalValue) * 100 : 0,
+          pnlPct: r.pnlPct,
+          color: r.color,
+        })),
+    [enriched, totalValue],
+  );
+
+  const evolutionChart = useMemo(() => {
+    const activeSeries =
+      evoState?.key === evolutionKey ? evoState.seriesByTicker : evoState?.seriesByTicker ?? {};
+    const dayLabels = new Map<string, string>();
+    const perTickerByDay = new Map<string, Map<string, number>>();
+    const periodReturnByTicker: Record<string, number> = {};
+
+    for (const item of enriched) {
+      const detail = activeSeries[item.pos.ticker];
+      if (!detail || detail.points.length < 2) continue;
+      const base = detail.points[0].price;
+      if (!Number.isFinite(base) || base <= 0) continue;
+
+      const dayMap = new Map<string, number>();
+      for (const pt of detail.points) {
+        const dayKey = new Date(pt.timestamp).toISOString().slice(0, 10);
+        const pct = ((pt.price - base) / base) * 100;
+        dayMap.set(dayKey, Number(pct.toFixed(2)));
+        if (!dayLabels.has(dayKey)) {
+          dayLabels.set(dayKey, pt.label);
+        }
+      }
+      perTickerByDay.set(item.pos.ticker, dayMap);
+      const lastPt = detail.points[detail.points.length - 1];
+      periodReturnByTicker[item.pos.ticker] = ((lastPt.price - base) / base) * 100;
+    }
+
+    const sortedDays = Array.from(dayLabels.keys()).sort();
+    const lastKnown: Record<string, number> = {};
+    const rows = sortedDays.map((dayKey) => {
+      const row: Record<string, string | number> = {
+        dayKey,
+        label: dayLabels.get(dayKey) ?? dayKey,
+      };
+      for (const [ticker, dayMap] of perTickerByDay.entries()) {
+        const val = dayMap.get(dayKey);
+        if (val !== undefined) {
+          lastKnown[ticker] = val;
+          row[ticker] = val;
+        } else if (lastKnown[ticker] !== undefined) {
+          row[ticker] = lastKnown[ticker];
+        }
+      }
+      return row;
+    });
+
+    return { rows, periodReturnByTicker };
+  }, [evoState, evolutionKey, enriched]);
 
   return (
     <section className="space-y-3">
@@ -87,6 +253,308 @@ export function PortfolioSection({
         </div>
       ) : (
         <>
+          {/* Gráfico de inversiones de la cartera (Distribución + Evolución comparativa) */}
+          <div className="rounded-xl bg-surface border border-white/[0.08] p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h3 className="text-[11px] font-mono uppercase tracking-[0.12em] text-label-3">
+                  Gráfico de mis inversiones
+                </h3>
+                <span className="text-[11px] font-mono text-label-3">
+                  · {positions.length} {positions.length === 1 ? "posición" : "posiciones"}
+                </span>
+                {chartCollapsed && (
+                  <span className="text-[12px] font-mono text-label">
+                    <Money value={totalValue} hidden={privacy} />
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!chartCollapsed && (
+                  <>
+                    <div
+                      role="tablist"
+                      aria-label="Tipo de gráfico de cartera"
+                      className="inline-flex items-center rounded-lg bg-canvas p-0.5 border border-white/[0.08]"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={chartMode === "distribution"}
+                        onClick={() => setChartMode("distribution")}
+                        className={cn(
+                          "rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                          chartMode === "distribution"
+                            ? "bg-elevated-2 text-label"
+                            : "text-label-3 hover:text-label-2",
+                        )}
+                      >
+                        Distribución
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={chartMode === "evolution"}
+                        onClick={() => setChartMode("evolution")}
+                        className={cn(
+                          "rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                          chartMode === "evolution"
+                            ? "bg-elevated-2 text-label"
+                            : "text-label-3 hover:text-label-2",
+                        )}
+                      >
+                        Evolución (%)
+                      </button>
+                    </div>
+
+                    {chartMode === "evolution" && (
+                      <div
+                        role="tablist"
+                        aria-label="Rango comparativo"
+                        className="inline-flex items-center rounded-lg bg-canvas p-0.5 border border-white/[0.08]"
+                      >
+                        {EVOLUTION_RANGES.map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            role="tab"
+                            aria-selected={evoRange === r}
+                            onClick={() => setEvoRange(r)}
+                            className={cn(
+                              "rounded-md px-2 py-1 text-[11px] font-mono transition-colors",
+                              evoRange === r
+                                ? "bg-elevated-2 text-label"
+                                : "text-label-3 hover:text-label-2",
+                            )}
+                          >
+                            {r}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={toggleChartCollapsed}
+                  aria-expanded={!chartCollapsed}
+                  title={chartCollapsed ? "Expandir gráfico" : "Encoger gráfico"}
+                  className="inline-flex items-center gap-1 rounded-lg bg-canvas hover:bg-elevated border border-white/[0.08] px-2 py-1 text-[11.5px] font-medium text-label-2 hover:text-label transition-colors"
+                >
+                  {chartCollapsed ? (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      <span>Expandir</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      <span>Encoger</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {!chartCollapsed &&
+              (chartMode === "distribution" ? (
+                pieSlices.length === 0 ? (
+                  <div className="py-8 text-center text-[12.5px] text-label-3">
+                    Añade participaciones o valor para graficar tu cartera.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                    <div className="md:col-span-5 h-48 w-full min-w-0">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                        <PieChart>
+                          <Pie
+                            data={pieSlices}
+                            dataKey="value"
+                            nameKey="ticker"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={48}
+                            outerRadius={76}
+                            paddingAngle={2}
+                            stroke="none"
+                            isAnimationActive={false}
+                          >
+                            {pieSlices.map((s) => (
+                              <Cell key={s.id} fill={s.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            formatter={(val, _name, item) => {
+                              const num = typeof val === "number" ? val : Number(val);
+                              const pct = (item?.payload as { weightPct?: number } | undefined)
+                                ?.weightPct;
+                              const moneyText = privacy ? "•••• €" : formatEur(num);
+                              return pct !== undefined
+                                ? `${moneyText} (${formatPct(pct)})`
+                                : moneyText;
+                            }}
+                            contentStyle={{
+                              backgroundColor: "#1C1C1E",
+                              border: "1px solid rgba(255,255,255,0.1)",
+                              borderRadius: "8px",
+                              fontSize: "12px",
+                              color: "#fff",
+                            }}
+                            itemStyle={{ color: "#fff" }}
+                          />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+
+                    <div className="md:col-span-7 divide-y divide-white/[0.05]">
+                      {pieSlices.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => onInspectSymbol?.(s.ticker)}
+                          className="w-full py-2 px-2 rounded-lg hover:bg-white/[0.03] transition-colors flex items-center justify-between gap-3 text-left"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: s.color }}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-[12px] font-semibold text-label">
+                                  {s.ticker}
+                                </span>
+                                <span className="text-[11px] font-mono text-label-3 tabular-nums">
+                                  {formatPct(s.weightPct)}
+                                </span>
+                              </div>
+                              <div className="text-[11.5px] text-label-3 truncate">{s.name}</div>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <div className="text-[12.5px] font-medium text-label">
+                              <Money value={s.value} hidden={privacy} />
+                            </div>
+                            <div
+                              className={cn(
+                                "text-[11px] font-mono tabular-nums",
+                                s.pnlPct >= 0 ? "text-sys-green" : "text-sys-red",
+                              )}
+                            >
+                              {formatPct(s.pnlPct, { signed: true })}
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )
+              ) : (
+                <div className="space-y-3">
+                  <div className="h-56 w-full min-w-0 relative">
+                    {isFetchingEvo && evolutionChart.rows.length === 0 ? (
+                      <div className="h-full flex items-center justify-center gap-2 text-[12.5px] text-label-2">
+                        <LoaderCircle className="w-4 h-4 animate-spin text-accent" />
+                        <span>Cargando comparativa de tus inversiones…</span>
+                      </div>
+                    ) : evolutionChart.rows.length < 2 ? (
+                      <div className="h-full flex items-center justify-center text-[12.5px] text-label-3">
+                        Sin datos históricos suficientes para el rango seleccionado.
+                      </div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                        <LineChart
+                          data={evolutionChart.rows}
+                          margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                        >
+                          <ReferenceLine
+                            y={0}
+                            stroke="rgba(255,255,255,0.14)"
+                            strokeDasharray="3 3"
+                          />
+                          <XAxis
+                            dataKey="label"
+                            minTickGap={36}
+                            axisLine={false}
+                            tickLine={false}
+                            tick={{ fill: "rgba(235,235,245,0.4)", fontSize: 11 }}
+                          />
+                          <YAxis
+                            orientation="right"
+                            width={52}
+                            axisLine={false}
+                            tickLine={false}
+                            tickFormatter={(v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(0)}%`}
+                            tick={{ fill: "rgba(235,235,245,0.45)", fontSize: 11 }}
+                          />
+                          <Tooltip
+                            formatter={(val, name) => [
+                              formatPct(typeof val === "number" ? val : Number(val), {
+                                signed: true,
+                              }),
+                              String(name),
+                            ]}
+                            contentStyle={{
+                              backgroundColor: "#1C1C1E",
+                              border: "1px solid rgba(255,255,255,0.12)",
+                              borderRadius: "8px",
+                              fontSize: "12px",
+                              color: "#fff",
+                            }}
+                            labelStyle={{ color: "rgba(235,235,245,0.6)", marginBottom: "2px" }}
+                          />
+                          {enriched.map((item) => (
+                            <Line
+                              key={item.pos.id}
+                              type="monotone"
+                              dataKey={item.pos.ticker}
+                              name={item.pos.ticker}
+                              stroke={item.color}
+                              strokeWidth={1.9}
+                              dot={false}
+                              connectNulls
+                              isAnimationActive={false}
+                            />
+                          ))}
+                        </LineChart>
+                      </ResponsiveContainer>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/[0.06]">
+                    {enriched.map((item) => {
+                      const ret = evolutionChart.periodReturnByTicker[item.pos.ticker];
+                      return (
+                        <button
+                          key={item.pos.id}
+                          type="button"
+                          onClick={() => onInspectSymbol?.(item.pos.ticker)}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-canvas/80 hover:bg-elevated border border-white/[0.07] px-2 py-1 text-[11px] font-mono transition-colors"
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: item.color }}
+                          />
+                          <span className="text-label font-medium">{item.pos.ticker}</span>
+                          {ret !== undefined && (
+                            <span className={ret >= 0 ? "text-sys-green" : "text-sys-red"}>
+                              {formatPct(ret, { signed: true })}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    {isFetchingEvo && (
+                      <LoaderCircle className="w-3.5 h-3.5 animate-spin text-label-3 ml-auto" />
+                    )}
+                  </div>
+                </div>
+              ))}
+          </div>
+
           {/* Tabla escritorio */}
           <div className="hidden md:block rounded-xl bg-surface border border-white/[0.08] overflow-hidden">
             <table className="w-full text-left border-collapse">

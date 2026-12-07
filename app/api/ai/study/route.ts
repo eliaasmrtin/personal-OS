@@ -12,7 +12,11 @@ import { STUDY_DATA_TOOLS, tryHandleStudyDataTool } from "@/lib/ai-action-tools"
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import { tryHandleWebTool, WEB_TOOL_DEFINITIONS } from "@/lib/ai-web-tools";
-import { actionInstruction, STUDY_SYSTEM_PROMPT } from "@/lib/study-prompts";
+import {
+  actionInstruction,
+  SOCRATIC_STUDY_DIRECTIVE,
+  STUDY_SYSTEM_PROMPT,
+} from "@/lib/study-prompts";
 import type { StudyRequestBody } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -69,10 +73,16 @@ export async function POST(req: Request) {
     }
   }
 
+  const socraticMode = body.socraticMode !== false;
+
   const contextBlocks: string[] = [
     STUDY_SYSTEM_PROMPT,
     `Fecha actual: ${new Date().toISOString().slice(0, 10)}`,
   ];
+
+  if (socraticMode && body.action !== "improve_latex" && body.action !== "summarize") {
+    contextBlocks.push(SOCRATIC_STUDY_DIRECTIVE);
+  }
 
   if (body.subjectName?.trim()) {
     contextBlocks.push(`Asignatura activa: ${body.subjectName.trim()}`);
@@ -131,7 +141,7 @@ export async function POST(req: Request) {
   }
 
   if (body.action) {
-    const instruction = actionInstruction(body.action, body.selection);
+    const instruction = actionInstruction(body.action, body.selection, socraticMode);
     const last = messages.at(-1);
     if (last && last.role === "user") {
       messages[messages.length - 1] = {

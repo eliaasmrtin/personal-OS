@@ -10,6 +10,7 @@
  */
 
 import { forgettingCurve, isCardDue } from "./fsrs";
+import { STUDY_ENERGY_META, type StudyEnergyMode } from "./study-rhythm";
 import type { Exam, Flashcard, Subject } from "./types";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -134,7 +135,13 @@ function cardUrgencyScore(card: Flashcard, now: Date): number {
 }
 
 /** Analiza un examen y genera su diagnóstico, metas diarias y cola priorizada de hoy. */
-export function analyzeExam(exam: Exam, allCards: Flashcard[], now = new Date()): ExamPlan {
+export function analyzeExam(
+  exam: Exam,
+  allCards: Flashcard[],
+  now = new Date(),
+  energyMode: StudyEnergyMode = "normal",
+): ExamPlan {
+  const energyMeta = STUDY_ENERGY_META[energyMode];
   const daysRemaining = getDaysUntilExam(exam.examDate, now);
   // Margen final de 1–2 días para repaso general antes del examen
   const safetyBuffer = daysRemaining > 10 ? 2 : daysRemaining > 3 ? 1 : 0;
@@ -187,17 +194,27 @@ export function analyzeExam(exam: Exam, allCards: Flashcard[], now = new Date())
   const totalCards = cards.length;
   const readinessPct = totalCards > 0 ? Math.round((retentionSum / totalCards) * 100) : 0;
 
-  const dailyNewTarget = newCards > 0 ? Math.ceil(newCards / effectiveStudyDays) : 0;
+  const baseDailyNew = newCards > 0 ? Math.ceil(newCards / effectiveStudyDays) : 0;
+  const dailyNewTarget =
+    baseDailyNew === 0
+      ? 0
+      : energyMode === "light"
+        ? Math.floor(baseDailyNew * energyMeta.newMultiplier)
+        : Math.min(newCards, Math.max(1, Math.ceil(baseDailyNew * energyMeta.newMultiplier)));
 
   // Repasos diarios: al menos las vencidas de hoy + prorrateo de débiles/adelantadas antes del examen
   const proactivePool = reinforceList.length;
-  const dailyReviewTarget =
+  const rawDailyReviewTarget =
     totalCards === 0
       ? 0
       : Math.max(
           dueExistingList.length,
           Math.ceil((dueExistingList.length + proactivePool) / effectiveStudyDays),
         );
+  const dailyReviewTarget =
+    energyMode === "light"
+      ? Math.min(rawDailyReviewTarget, energyMeta.maxQueue)
+      : rawDailyReviewTarget;
 
   // Construimos cola priorizada de hoy sin duplicados
   dueExistingList.sort((a, b) => cardUrgencyScore(a, now) - cardUrgencyScore(b, now));
@@ -221,8 +238,20 @@ export function analyzeExam(exam: Exam, allCards: Flashcard[], now = new Date())
   }
 
   const extraNeeded = Math.max(0, dailyReviewTarget - dueExistingList.length);
-  for (const c of reinforceList.slice(0, extraNeeded > 0 ? extraNeeded : reinforceList.length)) {
-    if (todayQueue.length >= dailyNewTarget + dailyReviewTarget && dueExistingList.length > 0) {
+  const reinforceQuota = energyMeta.includeExtraWeak
+    ? Math.max(extraNeeded, Math.min(reinforceList.length, 15))
+    : extraNeeded > 0
+      ? extraNeeded
+      : reinforceList.length;
+  for (const c of reinforceList.slice(0, reinforceQuota)) {
+    if (
+      !energyMeta.includeExtraWeak &&
+      todayQueue.length >= dailyNewTarget + dailyReviewTarget &&
+      dueExistingList.length > 0
+    ) {
+      break;
+    }
+    if (todayQueue.length >= energyMeta.maxQueue) {
       break;
     }
     if (!seen.has(c.id)) {
@@ -238,6 +267,10 @@ export function analyzeExam(exam: Exam, allCards: Flashcard[], now = new Date())
       .sort((a, b) => a.stability - b.stability || b.difficulty - a.difficulty)
       .slice(0, Math.min(20, cards.length));
     todayQueue.push(...fallback);
+  }
+
+  if (todayQueue.length > energyMeta.maxQueue) {
+    todayQueue.length = energyMeta.maxQueue;
   }
 
   return {

@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronUp,
   FileText,
   LoaderCircle,
   Plus,
@@ -32,6 +34,7 @@ import type {
   FinanceAIRequestBody,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useChartCollapsed } from "./chart-collapse";
 
 const RANGES: { id: ChartRange; label: string }[] = [
   { id: "1D", label: "1D" },
@@ -100,6 +103,7 @@ export function AssetExplorer({
   const gradId = useId();
   const [range, setRange] = useState<ChartRange>("6M");
   const [manualRefresh, setManualRefresh] = useState(0);
+  const [chartCollapsed, toggleChartCollapsed] = useChartCollapsed("explorer");
 
   // Estado de gráfica indexado por clave para no usar setState síncrono en useEffect
   const [chartState, setChartState] = useState<{
@@ -540,6 +544,26 @@ export function AssetExplorer({
                   <span>A cartera</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={toggleChartCollapsed}
+                  aria-expanded={!chartCollapsed}
+                  title={chartCollapsed ? "Expandir gráfica" : "Encoger gráfica"}
+                  className="inline-flex items-center gap-1 rounded-lg bg-canvas hover:bg-elevated border border-white/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label transition-colors"
+                >
+                  {chartCollapsed ? (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      <span>Expandir</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      <span>Encoger</span>
+                    </>
+                  )}
+                </button>
+
                 {analyzing ? (
                   <button
                     type="button"
@@ -563,65 +587,67 @@ export function AssetExplorer({
             </div>
 
             {/* Gráfica Recharts */}
-            <div className="h-64 w-full min-w-0">
-              {points.length < 2 ? (
-                <div className="h-full flex items-center justify-center text-[12.5px] text-label-3">
-                  Sin suficientes datos históricos para el rango seleccionado.
-                </div>
-              ) : (
-                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                  <AreaChart data={points} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={strokeColor} stopOpacity={0.28} />
-                        <stop offset="100%" stopColor={strokeColor} stopOpacity={0.0} />
-                      </linearGradient>
-                    </defs>
-                    <XAxis
-                      dataKey="label"
-                      minTickGap={36}
-                      axisLine={false}
-                      tickLine={false}
-                      tick={{ fill: "rgba(235,235,245,0.4)", fontSize: 11 }}
-                    />
-                    <YAxis
-                      domain={["auto", "auto"]}
-                      orientation="right"
-                      width={62}
-                      axisLine={false}
-                      tickLine={false}
-                      tickFormatter={(v: number) => v.toFixed(v >= 100 ? 0 : 2)}
-                      tick={{ fill: "rgba(235,235,245,0.45)", fontSize: 11 }}
-                    />
-                    <Tooltip
-                      formatter={(val) => [
-                        formatNativePrice(
-                          typeof val === "number" ? val : Number(val),
-                          detail.currency,
-                        ),
-                        detail.symbol,
-                      ]}
-                      contentStyle={{
-                        backgroundColor: "#1C1C1E",
-                        border: "1px solid rgba(255,255,255,0.12)",
-                        borderRadius: "8px",
-                        fontSize: "12px",
-                        color: "#fff",
-                      }}
-                      labelStyle={{ color: "rgba(235,235,245,0.6)", marginBottom: "2px" }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="price"
-                      stroke={strokeColor}
-                      strokeWidth={1.8}
-                      fill={`url(#${gradId})`}
-                      isAnimationActive={false}
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              )}
-            </div>
+            {!chartCollapsed && (
+              <div className="h-64 w-full min-w-0">
+                {points.length < 2 ? (
+                  <div className="h-full flex items-center justify-center text-[12.5px] text-label-3">
+                    Sin suficientes datos históricos para el rango seleccionado.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                    <AreaChart data={points} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={strokeColor} stopOpacity={0.28} />
+                          <stop offset="100%" stopColor={strokeColor} stopOpacity={0.0} />
+                        </linearGradient>
+                      </defs>
+                      <XAxis
+                        dataKey="label"
+                        minTickGap={36}
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: "rgba(235,235,245,0.4)", fontSize: 11 }}
+                      />
+                      <YAxis
+                        domain={["auto", "auto"]}
+                        orientation="right"
+                        width={62}
+                        axisLine={false}
+                        tickLine={false}
+                        tickFormatter={(v: number) => v.toFixed(v >= 100 ? 0 : 2)}
+                        tick={{ fill: "rgba(235,235,245,0.45)", fontSize: 11 }}
+                      />
+                      <Tooltip
+                        formatter={(val) => [
+                          formatNativePrice(
+                            typeof val === "number" ? val : Number(val),
+                            detail.currency,
+                          ),
+                          detail.symbol,
+                        ]}
+                        contentStyle={{
+                          backgroundColor: "#1C1C1E",
+                          border: "1px solid rgba(255,255,255,0.12)",
+                          borderRadius: "8px",
+                          fontSize: "12px",
+                          color: "#fff",
+                        }}
+                        labelStyle={{ color: "rgba(235,235,245,0.6)", marginBottom: "2px" }}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="price"
+                        stroke={strokeColor}
+                        strokeWidth={1.8}
+                        fill={`url(#${gradId})`}
+                        isAnimationActive={false}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            )}
 
             {/* Métricas clave del activo */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-white/[0.06] text-[12px]">

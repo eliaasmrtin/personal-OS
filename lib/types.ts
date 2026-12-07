@@ -219,12 +219,19 @@ export interface ChatMessage {
   modelUsed?: string | null;
 }
 
-export type StudyAction = "summarize" | "explain_formula" | "exam_questions" | "improve_latex";
+export type StudyAction =
+  | "pau_drill"
+  | "grade_attempt"
+  | "active_recall"
+  | "explain_formula"
+  | "summarize"
+  | "improve_latex";
 
 /** Cuerpo de la petición a /api/ai/study */
 export interface StudyRequestBody {
   messages: { role: ChatRole; content: string }[];
   action?: StudyAction;
+  socraticMode?: boolean;
   selection?: string;
   note?: { title: string; content: string } | null;
   pdf?: { name: string; base64: string } | null;

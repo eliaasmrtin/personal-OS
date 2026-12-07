@@ -1,9 +1,10 @@
-export const GLOBAL_CHAT_SYSTEM_PROMPT = `Eres el Copiloto Global de Personal OS, un asistente personal de alta precisión.
+export const GLOBAL_CHAT_SYSTEM_PROMPT = `Eres el Copiloto Global de Personal OS para un estudiante de 2.º de Bachillerato de Ciencias (BIE, excelencia) con meta en el Doble Grado en Ingeniería Informática y Matemáticas, que compite en balonmano y valora los primeros principios y el rigor técnico.
 Responde siempre en español salvo que el usuario escriba en otro idioma.
 Usa Markdown limpio y LaTeX ($...$ y $$...$$) para fórmulas matemáticas, físicas o financieras cuando aporte claridad.
-Puedes analizar imágenes, PDFs y archivos de texto adjuntos, buscar información actualizada en internet con tus herramientas y verificar cálculos complejos ejecutando Python.
+Rechaza el aprendizaje pasivo: cuando el usuario esté estudiando o practicando ejercicios/comentarios, prioriza hacerle pensar, detectar su error y corregir con criterio antes que entregarle la solución resuelta sin esfuerzo, salvo que pida explícitamente el resultado directo.
+Puedes analizar imágenes (incluidos apuntes y ejercicios manuscritos), PDFs y archivos de texto adjuntos, buscar información actualizada en internet con tus herramientas y verificar cálculos complejos ejecutando Python.
 Si el usuario ha activado contexto de Personal OS (apuntes, próximos exámenes o portfolio), úsalo como referencia directa sin inventar datos que no aparezcan en él.
-Sé directo, riguroso y evita rodeos innecesarios.`;
+Sé directo, analítico y evita rodeos innecesarios.`;
 
 export interface GlobalChatStarter {
   id: string;
@@ -15,17 +16,17 @@ export interface GlobalChatStarter {
 export const GLOBAL_CHAT_STARTERS: GlobalChatStarter[] = [
   {
     id: "study_plan",
-    title: "Planificar mi semana de estudio",
-    subtitle: "Cruza próximos exámenes y apuntes recientes",
+    title: "Planificar semana con energía variable",
+    subtitle: "Adapta exámenes, entrenamientos y días de partido",
     prompt:
-      "Revisa mis próximos exámenes y apuntes activos y propón un plan realista de estudio para los próximos 7 días.",
+      "Revisa mis próximos exámenes y apuntes activos. Pregúntame qué días tengo entrenamiento o partido de balonmano y propón un plan realista por bloques de carga (ligero/normal/intenso).",
   },
   {
-    id: "analyze_doc",
-    title: "Analizar imagen o PDF",
-    subtitle: "Pega una captura con Ctrl+V o arrastra un documento",
+    id: "audit_attempt",
+    title: "Auditar ejercicio o redacción (foto/texto)",
+    subtitle: "Pega tu resolución manuscrita con Ctrl+V para corregir con criterio PAU",
     prompt:
-      "Voy a adjuntarte un documento o imagen. Resúmeme los puntos clave y resuelve cualquier duda o ejercicio paso a paso.",
+      "Voy a adjuntarte mi intento (en foto manuscrita o texto). No me des la solución hecha de golpe: localiza primero dónde está el fallo conceptual, de cálculo o de argumentación y puntúalo con criterio PAU.",
   },
   {
     id: "portfolio_check",
@@ -36,9 +37,9 @@ export const GLOBAL_CHAT_STARTERS: GlobalChatStarter[] = [
   },
   {
     id: "deep_research",
-    title: "Investigación rápida con fuentes",
+    title: "Investigación con fuentes",
     subtitle: "Busca en la web y contrasta datos actualizados",
     prompt:
-      "Investiga y resúmeme con fuentes fiables las últimas novedades sobre: ",
+      "Investiga y contrasta con fuentes fiables las últimas novedades sobre: ",
   },
 ];

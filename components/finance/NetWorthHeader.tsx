@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Pencil, Plus, Trash2, Wallet, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Pencil, Plus, Trash2, Wallet, X } from "lucide-react";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { Modal } from "@/components/ui/Modal";
 import {
@@ -13,6 +13,7 @@ import {
 } from "@/lib/finance-catalog";
 import type { Account, AccountInput, AccountType, MarketQuote, PortfolioPosition } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useChartCollapsed } from "./chart-collapse";
 import { Money } from "./PrivacyValue";
 
 interface NetWorthHeaderProps {
@@ -129,6 +130,7 @@ export function NetWorthHeader({
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftBalance, setDraftBalance] = useState("");
+  const [chartCollapsed, toggleChartCollapsed] = useChartCollapsed("networth");
 
   const liquidityTotal = accounts.reduce((sum, a) => sum + a.balance, 0);
 
@@ -340,16 +342,53 @@ export function NetWorthHeader({
 
       {/* Gráfico Recharts de distribución del patrimonio */}
       <div className="lg:col-span-5 rounded-xl bg-surface border border-white/[0.08] p-5 flex flex-col justify-between gap-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-[11px] font-mono uppercase tracking-[0.12em] text-label-3">
             Distribución patrimonial
           </h2>
-          <span className="text-[11.5px] font-mono text-label-3">EUR</span>
+          <div className="flex items-center gap-2">
+            <span className="text-[11.5px] font-mono text-label-3">EUR</span>
+            <button
+              type="button"
+              onClick={toggleChartCollapsed}
+              aria-expanded={!chartCollapsed}
+              title={chartCollapsed ? "Expandir gráfico" : "Encoger gráfico"}
+              className="inline-flex items-center gap-1 rounded-md bg-canvas hover:bg-elevated border border-white/[0.08] px-2 py-0.5 text-[11px] font-medium text-label-2 hover:text-label transition-colors"
+            >
+              {chartCollapsed ? (
+                <>
+                  <ChevronDown className="w-3 h-3" />
+                  <span>Expandir</span>
+                </>
+              ) : (
+                <>
+                  <ChevronUp className="w-3 h-3" />
+                  <span>Encoger</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {slices.length === 0 ? (
           <div className="flex-1 flex items-center justify-center py-10 text-[12.5px] text-label-3">
             Sin datos patrimoniales para graficar.
+          </div>
+        ) : chartCollapsed ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-1">
+            {slices.map((s) => {
+              const pct = netWorth > 0 ? (s.value / netWorth) * 100 : 0;
+              return (
+                <div key={s.key} className="inline-flex items-center gap-1.5 text-[12px]">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: s.color }}
+                  />
+                  <span className="text-label-2">{s.name}</span>
+                  <span className="font-mono tabular-nums text-label">{formatPct(pct)}</span>
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-4 items-center">
