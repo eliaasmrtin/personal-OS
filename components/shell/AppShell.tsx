@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   CalendarDays,
   GraduationCap,
+  Home,
   Layers,
   PanelLeftClose,
   PanelLeftOpen,
@@ -24,7 +25,8 @@ import { FlashcardReminderWatcher } from "./FlashcardReminderWatcher";
 import { StorageBadge } from "./StorageBadge";
 
 const NAV_ITEMS = [
-  { href: "/", label: "Briefing", short: "Briefing", Icon: Sunrise },
+  { href: "/", label: "Inicio", short: "Inicio", Icon: Home },
+  { href: "/briefing", label: "Briefing", short: "Briefing", Icon: Sunrise },
   { href: "/chat", label: "Chat Global", short: "Chat", Icon: Sparkles },
   { href: "/estudio", label: "Estudio", short: "Estudio", Icon: GraduationCap },
   { href: "/flashcards", label: "Flashcards", short: "Cards", Icon: Layers },
@@ -235,7 +237,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           aria-label="Navegación móvil"
           className="md:hidden shrink-0 z-40 glass border-t border-white/[0.08] pb-safe px-safe"
         >
-          <div className="grid grid-cols-7 h-14">
+          <div className="grid grid-cols-8 h-14">
             {NAV_ITEMS.map(({ href, short, Icon }) => {
               const active = isActive(href);
               return (
@@ -243,7 +245,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   key={href}
                   href={href}
                   className={cn(
-                    "flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors",
+                    "flex flex-col items-center justify-center gap-0.5 text-[9.5px] font-medium transition-colors",
                     active ? "text-accent" : "text-label-3 active:text-label-2",
                   )}
                 >

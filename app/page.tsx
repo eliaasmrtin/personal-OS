@@ -1,5 +1,5 @@
-import { BriefingWorkspace } from "@/components/briefing/BriefingWorkspace";
+import { HomeWorkspace } from "@/components/home/HomeWorkspace";
 
-export default function BriefingPage() {
-  return <BriefingWorkspace />;
+export default function HomePage() {
+  return <HomeWorkspace />;
 }

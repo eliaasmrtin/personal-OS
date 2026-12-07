@@ -804,6 +804,7 @@ export interface GoogleSummaryResponse {
   email: string | null;
   todayEvents: CalendarEventItem[];
   unreadCount: number;
+  highlightedEmails?: EmailMessageItem[];
 }
 
 export type WorkspaceQuickAction = "free_slots" | "urgent_emails" | "extract_deadlines";
