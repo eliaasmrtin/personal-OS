@@ -36,9 +36,14 @@ export function getGoogleClientConfig(req?: Request): {
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || "";
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || "";
   const envRedirect = process.env.GOOGLE_REDIRECT_URI?.trim();
+  const reqOrigin = req ? new URL(req.url).origin : "";
+  const reqIsLocal = reqOrigin.includes("localhost") || reqOrigin.includes("127.0.0.1");
+  const envIsLocal = Boolean(
+    envRedirect && (envRedirect.includes("localhost") || envRedirect.includes("127.0.0.1")),
+  );
   let redirectUri = envRedirect || "http://localhost:3000/api/google/callback";
-  if (!envRedirect && req) {
-    redirectUri = `${new URL(req.url).origin}/api/google/callback`;
+  if (reqOrigin && (!envRedirect || (envIsLocal && !reqIsLocal))) {
+    redirectUri = `${reqOrigin}/api/google/callback`;
   }
   return { clientId, clientSecret, redirectUri };
 }
