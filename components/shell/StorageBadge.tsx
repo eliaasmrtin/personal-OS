@@ -1,4 +1,3 @@
-cat << 'EOF' > components/shell/StorageBadge.tsx
 "use client";
 
 import { useEffect, useState } from "react";
@@ -212,6 +211,3 @@ export function StorageBadge({ collapsed }: { collapsed: boolean }) {
     </>
   );
 }
-EOF
-
-npm run build && git add components/shell/StorageBadge.tsx && git commit -m "Auth Supabase: login con email y contraseña sin limite de correos" && git push

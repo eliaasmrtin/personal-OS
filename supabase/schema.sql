@@ -246,3 +246,19 @@ create policy "daily_briefings_owner" on public.daily_briefings
 drop policy if exists "briefing_preferences_owner" on public.briefing_preferences;
 create policy "briefing_preferences_owner" on public.briefing_preferences
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- -----------------------------------------------------------------------------
+-- Permisos explícitos para roles de PostgREST (proyectos Supabase con grants restringidos)
+-- -----------------------------------------------------------------------------
+grant usage on schema public to anon, authenticated, service_role;
+grant select, insert, update, delete on table
+  public.subjects,
+  public.notes,
+  public.pdf_documents,
+  public.accounts,
+  public.portfolio_positions,
+  public.transactions,
+  public.daily_briefings,
+  public.briefing_preferences
+  to authenticated, service_role;
+grant usage, select on all sequences in schema public to authenticated, service_role;
