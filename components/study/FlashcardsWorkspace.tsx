@@ -19,6 +19,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
+import {
+  FLASHCARD_PRIORITIES,
+  FLASHCARD_PRIORITY_META,
+  getEffectiveCardPriority,
+  sortCardsByPriority,
+} from "@/lib/flashcard-priority";
 import { isCardDue } from "@/lib/fsrs";
 import { flashcardTypeLabel } from "@/lib/remnote-parser";
 import type { Repository } from "@/lib/storage";
@@ -26,6 +32,7 @@ import type {
   Flashcard,
   FlashcardInput,
   FlashcardPatch,
+  FlashcardPriority,
   FlashcardRating,
   StudyStats,
   Subject,
@@ -44,6 +51,9 @@ interface FlashcardsWorkspaceProps {
   activeSubjectId: string | null;
   flashcards: Flashcard[];
   stats: StudyStats;
+  notePriorities?: Record<string, FlashcardPriority>;
+  cardPriorities?: Record<string, FlashcardPriority>;
+  onChangeCardPriority?: (cardId: string, priority: FlashcardPriority) => void;
   autoStartDue?: boolean;
   onAutoStartConsumed?: () => void;
   onCreateFlashcard: (input: FlashcardInput) => Promise<void>;
@@ -66,6 +76,9 @@ export function FlashcardsWorkspace({
   activeSubjectId,
   flashcards,
   stats,
+  notePriorities,
+  cardPriorities,
+  onChangeCardPriority,
   autoStartDue = false,
   onAutoStartConsumed,
   onCreateFlashcard,
@@ -83,6 +96,7 @@ export function FlashcardsWorkspace({
 
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+  const [priorityFilter, setPriorityFilter] = useState<"all" | FlashcardPriority>("all");
   const [tagFilter, setTagFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [modalState, setModalState] = useState<{ open: boolean; editing: Flashcard | null }>({
@@ -141,11 +155,39 @@ export function FlashcardsWorkspace({
       .slice(0, 16);
   }, [flashcards]);
 
+  const prioritySummary = useMemo(() => {
+    const now = new Date();
+    const map: Record<
+      FlashcardPriority,
+      { total: number; due: number; cards: Flashcard[]; dueCards: Flashcard[] }
+    > = {
+      exam: { total: 0, due: 0, cards: [], dueCards: [] },
+      active: { total: 0, due: 0, cards: [], dueCards: [] },
+      maintenance: { total: 0, due: 0, cards: [], dueCards: [] },
+      none: { total: 0, due: 0, cards: [], dueCards: [] },
+    };
+    for (const c of flashcards) {
+      const p = getEffectiveCardPriority(c, notePriorities, cardPriorities);
+      const bucket = map[p];
+      bucket.total += 1;
+      bucket.cards.push(c);
+      if (isCardDue(c, now)) {
+        bucket.due += 1;
+        bucket.dueCards.push(c);
+      }
+    }
+    return map;
+  }, [flashcards, notePriorities, cardPriorities]);
+
   const filteredCards = useMemo(() => {
     const now = new Date();
     const q = search.trim().toLowerCase();
     return flashcards.filter((c) => {
       if (subjectFilter !== "all" && c.subjectId !== subjectFilter) return false;
+      if (priorityFilter !== "all") {
+        const eff = getEffectiveCardPriority(c, notePriorities, cardPriorities);
+        if (eff !== priorityFilter) return false;
+      }
       if (tagFilter !== "all" && !c.tags.includes(tagFilter)) return false;
       if (stateFilter === "due" && !isCardDue(c, now)) return false;
       if (stateFilter === "new" && c.state !== "new") return false;
@@ -163,7 +205,16 @@ export function FlashcardsWorkspace({
       }
       return true;
     });
-  }, [flashcards, subjectFilter, tagFilter, stateFilter, search]);
+  }, [
+    flashcards,
+    subjectFilter,
+    priorityFilter,
+    notePriorities,
+    cardPriorities,
+    tagFilter,
+    stateFilter,
+    search,
+  ]);
 
   function handleExportTsv() {
     if (filteredCards.length === 0) return;
@@ -182,13 +233,8 @@ export function FlashcardsWorkspace({
 
   function startReview(cards: Flashcard[], title: string) {
     if (cards.length === 0) return;
-    // Priorizar tarjetas en aprendizaje/repaso vencidas antes que nuevas
-    const sorted = [...cards].sort((a, b) => {
-      const aIsNew = a.state === "new" ? 1 : 0;
-      const bIsNew = b.state === "new" ? 1 : 0;
-      if (aIsNew !== bIsNew) return aIsNew - bIsNew;
-      return a.dueAt.localeCompare(b.dueAt);
-    });
+    // Priorizar por modo (Examen → Activo → Mantenimiento PAU → Sin prioridad) y vencimiento
+    const sorted = sortCardsByPriority(cards, notePriorities, cardPriorities);
     setReviewQueue({ cards: sorted, title });
     onReviewModeChange(true);
   }
@@ -207,12 +253,7 @@ export function FlashcardsWorkspace({
       if (cancelled) return;
       onAutoStartConsumed?.();
       if (due.length > 0) {
-        const sorted = [...due].sort((a, b) => {
-          const aIsNew = a.state === "new" ? 1 : 0;
-          const bIsNew = b.state === "new" ? 1 : 0;
-          if (aIsNew !== bIsNew) return aIsNew - bIsNew;
-          return a.dueAt.localeCompare(b.dueAt);
-        });
+        const sorted = sortCardsByPriority(due, notePriorities, cardPriorities);
         setReviewQueue({ cards: sorted, title: "Todo pendiente hoy" });
         onReviewModeChange(true);
       }
@@ -220,7 +261,14 @@ export function FlashcardsWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [autoStartDue, flashcards, onAutoStartConsumed, onReviewModeChange]);
+  }, [
+    autoStartDue,
+    flashcards,
+    notePriorities,
+    cardPriorities,
+    onAutoStartConsumed,
+    onReviewModeChange,
+  ]);
 
   // Pantalla de repaso en Modo Enfoque total
   if (reviewQueue) {
@@ -231,6 +279,8 @@ export function FlashcardsWorkspace({
         subjects={subjects}
         deckTitle={reviewQueue.title}
         stats={stats}
+        notePriorities={notePriorities}
+        cardPriorities={cardPriorities}
         onRate={onRateFlashcard}
         onUpdateCard={onUpdateFlashcard}
         onOpenNote={(subjId, noteId) => {
@@ -536,6 +586,82 @@ export function FlashcardsWorkspace({
             </div>
           </div>
 
+          {/* Modos de prioridad (Examen · Activo · Mantenimiento PAU · Sin prioridad) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-surface/70 border border-white/[0.07] p-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPriorityFilter("all")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px] font-medium border transition-colors",
+                  priorityFilter === "all"
+                    ? "bg-elevated-2 border-white/[0.15] text-label"
+                    : "bg-canvas/50 border-white/[0.06] text-label-2 hover:text-label",
+                )}
+              >
+                <span>Todas</span>
+                <span className="text-[11px] font-mono text-label-3 tabular-nums">
+                  {flashcards.length}
+                </span>
+              </button>
+
+              {FLASHCARD_PRIORITIES.map((pid) => {
+                const meta = FLASHCARD_PRIORITY_META[pid];
+                const bucket = prioritySummary[pid];
+                const active = priorityFilter === pid;
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    onClick={() => setPriorityFilter((curr) => (curr === pid ? "all" : pid))}
+                    title={meta.description}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px] font-medium border transition-colors",
+                      active
+                        ? meta.activeBtnClass
+                        : "bg-canvas/50 border-white/[0.06] text-label-2 hover:text-label",
+                    )}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: meta.dotColor }}
+                    />
+                    <span>{meta.label}</span>
+                    <span className="text-[11px] font-mono opacity-75 tabular-nums">
+                      {bucket.total}
+                    </span>
+                    {bucket.due > 0 && (
+                      <span className="rounded-full bg-white/[0.1] px-1.5 py-0 text-[10px] font-mono tabular-nums">
+                        {bucket.due} hoy
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {priorityFilter !== "all" && prioritySummary[priorityFilter].total > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const bucket = prioritySummary[priorityFilter];
+                  const queue = bucket.dueCards.length > 0 ? bucket.dueCards : bucket.cards;
+                  startReview(queue, FLASHCARD_PRIORITY_META[priorityFilter].label);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover px-3 py-1.5 text-[12px] font-medium text-white transition-colors"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                <span>
+                  Repasar {FLASHCARD_PRIORITY_META[priorityFilter].shortLabel} (
+                  {prioritySummary[priorityFilter].due > 0
+                    ? prioritySummary[priorityFilter].due
+                    : prioritySummary[priorityFilter].total}
+                  )
+                </span>
+              </button>
+            )}
+          </div>
+
           {/* Chips rápidos de etiquetas */}
           {allTags.length > 0 && (
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -596,6 +722,8 @@ export function FlashcardsWorkspace({
               {filteredCards.map((card) => {
                 const subj = subjectMap.get(card.subjectId);
                 const due = isCardDue(card);
+                const effPriority = getEffectiveCardPriority(card, notePriorities, cardPriorities);
+                const effMeta = FLASHCARD_PRIORITY_META[effPriority];
                 return (
                   <div
                     key={card.id}
@@ -634,6 +762,38 @@ export function FlashcardsWorkspace({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {onChangeCardPriority ? (
+                          <select
+                            value={effPriority}
+                            onChange={(e) =>
+                              onChangeCardPriority(card.id, e.target.value as FlashcardPriority)
+                            }
+                            aria-label="Cambiar prioridad de la flashcard"
+                            title={effMeta.description}
+                            className={cn(
+                              "rounded-md border px-2 py-0.5 text-[11px] font-medium focus:outline-none cursor-pointer",
+                              effMeta.badgeClass,
+                            )}
+                          >
+                            {(["none", "maintenance", "active", "exam"] as const).map((pid) => (
+                              <option key={pid} value={pid} className="bg-elevated text-label">
+                                {FLASHCARD_PRIORITY_META[pid].label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          effPriority !== "none" && (
+                            <span
+                              className={cn(
+                                "rounded-md border px-2 py-0.5 text-[11px] font-medium",
+                                effMeta.badgeClass,
+                              )}
+                            >
+                              {effMeta.shortLabel}
+                            </span>
+                          )
+                        )}
+
                         <span
                           className={cn(
                             "rounded-md px-2 py-0.5 text-[11px] font-medium",
@@ -728,6 +888,13 @@ export function FlashcardsWorkspace({
           subjectFilter !== "all" ? subjectFilter : activeSubjectId ?? subjects[0]?.id ?? null
         }
         editing={modalState.editing}
+        initialPriority={
+          modalState.editing
+            ? getEffectiveCardPriority(modalState.editing, notePriorities, cardPriorities)
+            : priorityFilter !== "all"
+              ? priorityFilter
+              : "none"
+        }
         onClose={() => setModalState({ open: false, editing: null })}
         onCreate={onCreateFlashcard}
         onUpdate={async (id, patch) => {

@@ -13,12 +13,18 @@ import {
   Sparkles,
   Undo2,
 } from "lucide-react";
+import {
+  FLASHCARD_PRIORITY_META,
+  getEffectiveCardPriority,
+  getRetentionForPriority,
+} from "@/lib/flashcard-priority";
 import { previewFSRSRatings } from "@/lib/fsrs";
 import { flashcardTypeLabel } from "@/lib/remnote-parser";
 import type { Repository } from "@/lib/storage";
 import type {
   Flashcard,
   FlashcardPatch,
+  FlashcardPriority,
   FlashcardRating,
   StudyStats,
   Subject,
@@ -35,6 +41,8 @@ interface ReviewSessionProps {
   subjects: Subject[];
   deckTitle: string;
   stats: StudyStats;
+  notePriorities?: Record<string, FlashcardPriority>;
+  cardPriorities?: Record<string, FlashcardPriority>;
   onRate: (
     cardId: string,
     rating: FlashcardRating,
@@ -103,6 +111,8 @@ export function ReviewSession({
   subjects,
   deckTitle,
   stats,
+  notePriorities,
+  cardPriorities,
   onRate,
   onUpdateCard,
   onOpenNote,
@@ -143,9 +153,14 @@ export function ReviewSession({
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const currentSubject = currentCard ? subjectMap.get(currentCard.subjectId) ?? null : null;
 
+  const currentPriority = currentCard
+    ? getEffectiveCardPriority(currentCard, notePriorities, cardPriorities)
+    : "none";
+  const currentRetention = getRetentionForPriority(currentPriority);
+
   const ratingPreviews = useMemo(
-    () => (currentCard ? previewFSRSRatings(currentCard) : null),
-    [currentCard],
+    () => (currentCard ? previewFSRSRatings(currentCard, new Date(), currentRetention) : null),
+    [currentCard, currentRetention],
   );
 
   const handleRate = useCallback(
@@ -513,6 +528,20 @@ export function ReviewSession({
                 <span>{flashcardTypeLabel(currentCard.cardType)}</span>
               </span>
               <div className="flex items-center gap-2 text-[11px] text-label-3">
+                {currentPriority !== "none" && (
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-medium",
+                      FLASHCARD_PRIORITY_META[currentPriority].badgeClass,
+                    )}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{ backgroundColor: FLASHCARD_PRIORITY_META[currentPriority].dotColor }}
+                    />
+                    <span>{FLASHCARD_PRIORITY_META[currentPriority].label}</span>
+                  </span>
+                )}
                 {currentCard.tags.slice(0, 3).map((tag) => (
                   <span
                     key={tag}
@@ -648,6 +677,9 @@ export function ReviewSession({
         subjects={subjects}
         defaultSubjectId={editingCard?.subjectId ?? null}
         editing={editingCard}
+        initialPriority={
+          editingCard ? getEffectiveCardPriority(editingCard, notePriorities, cardPriorities) : undefined
+        }
         onClose={() => setEditingCard(null)}
         onCreate={async () => {}}
         onUpdate={async (id, patch) => {

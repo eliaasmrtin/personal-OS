@@ -19,12 +19,13 @@ import {
   StickyNote,
   Trash2,
 } from "lucide-react";
+import { FLASHCARD_PRIORITY_META } from "@/lib/flashcard-priority";
 import {
   extractEntriesFromDataTransfer,
   extractEntriesFromFileList,
   type ImportedFileEntry,
 } from "@/lib/folder-import";
-import type { Note, PdfDocument, StudyFolder, Subject } from "@/lib/types";
+import type { FlashcardPriority, Note, PdfDocument, StudyFolder, Subject } from "@/lib/types";
 import { cn, formatBytes, formatRelative } from "@/lib/utils";
 import { SubjectIcon } from "./subject-catalog";
 
@@ -34,6 +35,7 @@ interface SubjectSidebarProps {
   folders: StudyFolder[];
   notes: Note[];
   pdfs: PdfDocument[];
+  notePriorities?: Record<string, FlashcardPriority>;
   activeNoteId: string | null;
   activePdfId: string | null;
   uploadingPdf: boolean;
@@ -72,6 +74,7 @@ export function SubjectSidebar({
   folders,
   notes,
   pdfs,
+  notePriorities,
   activeNoteId,
   activePdfId,
   uploadingPdf,
@@ -253,6 +256,9 @@ export function SubjectSidebar({
     const active = note.id === activeNoteId && !activePdfId;
     const folderName =
       showFolderBadge && note.folderId ? folderMap.get(note.folderId)?.name : null;
+    const notePriority = notePriorities?.[note.id];
+    const priorityMeta =
+      notePriority && notePriority !== "none" ? FLASHCARD_PRIORITY_META[notePriority] : null;
     return (
       <div
         key={note.id}
@@ -286,6 +292,16 @@ export function SubjectSidebar({
           </div>
           <div className="flex items-center gap-1.5 text-[10.5px] text-label-3 mt-0.5 truncate">
             <span>{formatRelative(note.updatedAt)}</span>
+            {priorityMeta && (
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-1.5 py-0 text-[9.5px] font-medium border shrink-0",
+                  priorityMeta.badgeClass,
+                )}
+              >
+                {priorityMeta.shortLabel}
+              </span>
+            )}
             {folderName && (
               <>
                 <span>·</span>

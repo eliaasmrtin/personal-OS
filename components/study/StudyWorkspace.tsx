@@ -22,6 +22,12 @@ import {
   extractEntriesFromFileList,
   type ImportedFileEntry,
 } from "@/lib/folder-import";
+import {
+  getEffectiveCardPriority,
+  getRetentionForPriority,
+  sortCardsByPriority,
+  useFlashcardPriorities,
+} from "@/lib/flashcard-priority";
 import { isCardDue } from "@/lib/fsrs";
 import { deletePdfAnnotations } from "@/lib/pdf-annotations";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
@@ -124,6 +130,15 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
   const [selection, setSelection] = useState("");
   const editorRef = useRef<NoteEditorHandle>(null);
   const emptyMdInputRef = useRef<HTMLInputElement>(null);
+
+  const {
+    notePriorities,
+    cardPriorities,
+    setNotePriority,
+    removeNotePriority,
+    setCardPriority,
+    removeCardPriority,
+  } = useFlashcardPriorities();
 
   // Al salir del modo estudio, aseguramos desactivar focusMode
   useEffect(() => {
@@ -330,6 +345,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
 
     if (target.kind === "note") {
       await repo.deleteNote(target.item.id);
+      removeNotePriority(target.item.id);
       const remaining = notes.filter((n) => n.id !== target.item.id);
       setNotes(remaining);
       setAllNotes((prev) => prev.filter((n) => n.id !== target.item.id));
@@ -535,9 +551,12 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
     async (input: FlashcardInput) => {
       if (!repo) return;
       const created = await repo.createFlashcard(input);
+      if (input.priority && input.priority !== "none") {
+        setCardPriority(created.id, input.priority);
+      }
       setFlashcards((prev) => [...prev, created]);
     },
-    [repo],
+    [repo, setCardPriority],
   );
 
   const handleCreateManyFlashcards = useCallback(
@@ -545,41 +564,56 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
       if (!repo || inputs.length === 0) return;
       const created: Flashcard[] = [];
       for (const item of inputs) {
-        created.push(await repo.createFlashcard(item));
+        const card = await repo.createFlashcard(item);
+        if (item.priority && item.priority !== "none") {
+          setCardPriority(card.id, item.priority);
+        }
+        created.push(card);
       }
       setFlashcards((prev) => [...prev, ...created]);
     },
-    [repo],
+    [repo, setCardPriority],
   );
 
   const handleUpdateFlashcard = useCallback(
     async (id: string, patch: FlashcardPatch): Promise<Flashcard> => {
       if (!repo) throw new Error("Repositorio no disponible.");
-      const updated = await repo.updateFlashcard(id, patch);
+      const { priority, ...repoPatch } = patch;
+      if (priority !== undefined) {
+        setCardPriority(id, priority);
+      }
+      const updated = await repo.updateFlashcard(id, repoPatch);
       setFlashcards((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
       return updated;
     },
-    [repo],
+    [repo, setCardPriority],
   );
 
   const handleDeleteFlashcard = useCallback(
     async (id: string) => {
       if (!repo) return;
       await repo.deleteFlashcard(id);
+      removeCardPriority(id);
       setFlashcards((prev) => prev.filter((c) => c.id !== id));
     },
-    [repo],
+    [repo, removeCardPriority],
   );
 
   const handleRateFlashcard = useCallback(
     async (id: string, rating: FlashcardRating) => {
       if (!repo) throw new Error("Repositorio no disponible.");
-      const res = await repo.reviewFlashcard(id, rating);
+      const targetCard = flashcards.find((c) => c.id === id);
+      const desiredRetention = targetCard
+        ? getRetentionForPriority(
+            getEffectiveCardPriority(targetCard, notePriorities, cardPriorities),
+          )
+        : undefined;
+      const res = await repo.reviewFlashcard(id, rating, desiredRetention);
       setFlashcards((prev) => prev.map((c) => (c.id === res.card.id ? res.card : c)));
       setStudyStats(res.stats);
       return { card: res.card, stats: res.stats };
     },
-    [repo],
+    [repo, flashcards, notePriorities, cardPriorities],
   );
 
   const handleOpenNoteFromFlashcard = useCallback(
@@ -906,6 +940,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
       folders={folders}
       notes={notes}
       pdfs={pdfs}
+      notePriorities={notePriorities}
       activeNoteId={activeNoteId}
       activePdfId={activePdfId}
       uploadingPdf={uploadingPdf}
@@ -1112,6 +1147,8 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
           subjects={subjects}
           deckTitle={directReviewQueue.title}
           stats={studyStats}
+          notePriorities={notePriorities}
+          cardPriorities={cardPriorities}
           onRate={handleRateFlashcard}
           onUpdateCard={handleUpdateFlashcard}
           onOpenNote={(subjId, noteId) => {
@@ -1131,6 +1168,9 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
           activeSubjectId={activeSubjectId}
           flashcards={flashcards}
           stats={studyStats}
+          notePriorities={notePriorities}
+          cardPriorities={cardPriorities}
+          onChangeCardPriority={setCardPriority}
           autoStartDue={autoStartFlashcards}
           onAutoStartConsumed={() => setAutoStartFlashcards(false)}
           onCreateFlashcard={handleCreateFlashcard}
@@ -1194,11 +1234,17 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
                 onToggleFocus={() => setFocusMode(!focusMode)}
                 onSave={handleSaveNote}
                 onSelectionChange={setSelection}
+                flashcardPriority={notePriorities[activeNote.id] ?? "none"}
+                onChangeFlashcardPriority={(priority) => setNotePriority(activeNote.id, priority)}
                 onOpenFlashcards={() => setSubTab("flashcards")}
                 onReviewNoteFlashcards={async (noteId, noteTitle) => {
                   const latestCards = repo ? await repo.listFlashcards().catch(() => flashcards) : flashcards;
                   setFlashcards(latestCards);
-                  const noteCards = latestCards.filter((c) => c.noteId === noteId);
+                  const noteCards = sortCardsByPriority(
+                    latestCards.filter((c) => c.noteId === noteId),
+                    notePriorities,
+                    cardPriorities,
+                  );
                   if (noteCards.length > 0) {
                     setDirectReviewQueue({
                       cards: noteCards,

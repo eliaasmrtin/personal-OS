@@ -784,13 +784,14 @@ export class LocalRepository implements Repository {
   async reviewFlashcard(
     id: string,
     rating: FlashcardRating,
+    desiredRetention?: number,
   ): Promise<{ card: Flashcard; review: FlashcardReview; stats: StudyStats }> {
     const current = await this.get<Flashcard>("flashcards", id);
     if (!current) throw new Error("Flashcard no encontrada");
 
     const now = new Date();
     const iso = now.toISOString();
-    const scheduled = scheduleFSRS(current, rating, now);
+    const scheduled = scheduleFSRS(current, rating, now, desiredRetention);
 
     const updatedCard: Flashcard = {
       ...current,

@@ -18,8 +18,9 @@ import {
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { Modal } from "@/components/ui/Modal";
+import { FLASHCARD_PRIORITIES, FLASHCARD_PRIORITY_META } from "@/lib/flashcard-priority";
 import { flashcardTypeLabel, parseRemNoteMarkdown } from "@/lib/remnote-parser";
-import type { Note } from "@/lib/types";
+import type { FlashcardPriority, Note } from "@/lib/types";
 import { cn, countWords, downloadText, slugify } from "@/lib/utils";
 import { EditorToolbar, type SnippetInsertion } from "./EditorToolbar";
 import { FlashcardContent } from "./FlashcardContent";
@@ -99,6 +100,8 @@ interface NoteEditorProps {
   onToggleFocus: () => void;
   onSave: (noteId: string, patch: { title: string; content: string }) => Promise<void>;
   onSelectionChange: (selection: string) => void;
+  flashcardPriority?: FlashcardPriority;
+  onChangeFlashcardPriority?: (priority: FlashcardPriority) => void;
   onOpenFlashcards?: () => void;
   onReviewNoteFlashcards?: (noteId: string, noteTitle: string) => void;
   onGenerateAiFlashcards?: () => void;
@@ -111,6 +114,8 @@ export function NoteEditor({
   onToggleFocus,
   onSave,
   onSelectionChange,
+  flashcardPriority = "none",
+  onChangeFlashcardPriority,
   onOpenFlashcards,
   onReviewNoteFlashcards,
   onGenerateAiFlashcards,
@@ -122,24 +127,31 @@ export function NoteEditor({
   );
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving">("saved");
   const [guideOpen, setGuideOpen] = useState(false);
+  const [priorityOpen, setPriorityOpen] = useState(false);
   const [cardsPreviewOpen, setCardsPreviewOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const guideRef = useRef<HTMLDivElement>(null);
+  const priorityRef = useRef<HTMLDivElement>(null);
   const latestRef = useRef({ id: note.id, title: note.title, content: note.content, dirty: false });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!guideOpen) return;
+    if (!guideOpen && !priorityOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (guideRef.current && !guideRef.current.contains(e.target as Node)) {
+      if (guideOpen && guideRef.current && !guideRef.current.contains(e.target as Node)) {
         setGuideOpen(false);
+      }
+      if (priorityOpen && priorityRef.current && !priorityRef.current.contains(e.target as Node)) {
+        setPriorityOpen(false);
       }
     };
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
-  }, [guideOpen]);
+  }, [guideOpen, priorityOpen]);
+
+  const activePriorityMeta = FLASHCARD_PRIORITY_META[flashcardPriority];
 
   const detectedFlashcards = useMemo(
     () => parseRemNoteMarkdown(content, note.id),
@@ -334,6 +346,75 @@ export function NoteEditor({
               </span>
             </span>
           </button>
+
+          {/* Prioridad de flashcards del apunte */}
+          {onChangeFlashcardPriority && (
+            <div className="relative" ref={priorityRef}>
+              <button
+                type="button"
+                onClick={() => setPriorityOpen((v) => !v)}
+                title={`Prioridad de flashcards: ${activePriorityMeta.label}`}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-medium border transition-colors",
+                  flashcardPriority === "none"
+                    ? "bg-surface border-white/[0.07] text-label-2 hover:text-label hover:bg-white/[0.06]"
+                    : activePriorityMeta.badgeClass,
+                )}
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: activePriorityMeta.dotColor }}
+                />
+                <span className="hidden sm:inline">{activePriorityMeta.shortLabel}</span>
+              </button>
+
+              {priorityOpen && (
+                <div className="fixed sm:absolute right-4 sm:right-0 mt-2 z-40 w-80 rounded-xl bg-elevated border border-white/[0.1] shadow-2xl shadow-black/75 p-2 space-y-1 animate-scale-in">
+                  <div className="px-2 py-1 flex items-center justify-between">
+                    <span className="text-[11.5px] font-semibold text-label">
+                      Prioridad de flashcards del apunte
+                    </span>
+                  </div>
+                  {FLASHCARD_PRIORITIES.map((pid) => {
+                    const meta = FLASHCARD_PRIORITY_META[pid];
+                    const selected = flashcardPriority === pid;
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        onClick={() => {
+                          onChangeFlashcardPriority(pid);
+                          setPriorityOpen(false);
+                        }}
+                        className={cn(
+                          "w-full flex flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left border transition-colors",
+                          selected
+                            ? meta.activeBtnClass
+                            : "border-transparent hover:bg-white/[0.05] text-label-2",
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-label">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: meta.dotColor }}
+                            />
+                            <span>{meta.label}</span>
+                          </span>
+                          <span className="text-[10.5px] font-mono text-label-3">
+                            {Math.round(meta.desiredRetention * 100)}% ret.
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-label-3 leading-snug">
+                          {meta.description}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Guía de sintaxis RemNote (inserción en 1 clic) */}
           <div className="relative" ref={guideRef}>
@@ -543,6 +624,44 @@ export function NoteEditor({
         maxWidthClass="max-w-2xl"
       >
         <div className="space-y-4">
+          {onChangeFlashcardPriority && (
+            <div className="rounded-xl bg-surface border border-white/[0.07] p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-[11.5px] font-medium text-label-2">
+                  Modo de prioridad de este apunte
+                </span>
+                <span className="text-[11px] text-label-3">
+                  {activePriorityMeta.description}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {FLASHCARD_PRIORITIES.map((pid) => {
+                  const meta = FLASHCARD_PRIORITY_META[pid];
+                  const selected = flashcardPriority === pid;
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() => onChangeFlashcardPriority(pid)}
+                      className={cn(
+                        "inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium border transition-colors",
+                        selected
+                          ? meta.activeBtnClass
+                          : "bg-canvas/60 border-white/[0.06] text-label-2 hover:text-label hover:bg-white/[0.05]",
+                      )}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: meta.dotColor }}
+                      />
+                      <span className="truncate">{meta.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {detectedFlashcards.length === 0 ? (
             <div className="rounded-xl bg-surface border border-white/[0.07] p-6 text-center space-y-2">
               <p className="text-[13.5px] text-label">

@@ -106,6 +106,7 @@ export interface Repository {
   reviewFlashcard(
     id: string,
     rating: FlashcardRating,
+    desiredRetention?: number,
   ): Promise<{ card: Flashcard; review: FlashcardReview; stats: StudyStats }>;
   getStudyStats(): Promise<StudyStats>;
 

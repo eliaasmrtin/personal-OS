@@ -691,6 +691,8 @@ export interface ImageOcclusionData {
 
 export type FlashcardState = "new" | "learning" | "review" | "relearning";
 
+export type FlashcardPriority = "none" | "maintenance" | "active" | "exam";
+
 /** 1 = Otra vez · 2 = Difícil · 3 = Bien · 4 = Fácil */
 export type FlashcardRating = 1 | 2 | 3 | 4;
 
@@ -704,6 +706,7 @@ export interface Flashcard {
   back: string;
   parentContext: string;
   tags: string[];
+  priority?: FlashcardPriority;
   imageOcclusion?: ImageOcclusionData | null;
   archived: boolean;
   dueAt: string;
@@ -726,6 +729,7 @@ export interface FlashcardInput {
   back: string;
   parentContext?: string;
   tags?: string[];
+  priority?: FlashcardPriority;
   imageOcclusion?: ImageOcclusionData | null;
 }
 
@@ -735,6 +739,7 @@ export interface FlashcardPatch {
   back?: string;
   parentContext?: string;
   tags?: string[];
+  priority?: FlashcardPriority;
   imageOcclusion?: ImageOcclusionData | null;
   cardType?: FlashcardType;
   archived?: boolean;

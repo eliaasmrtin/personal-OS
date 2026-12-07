@@ -3,7 +3,14 @@
 import { useState } from "react";
 import { Eye, PenLine, Tag } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
-import type { Flashcard, FlashcardInput, FlashcardPatch, Subject } from "@/lib/types";
+import { FLASHCARD_PRIORITY_META } from "@/lib/flashcard-priority";
+import type {
+  Flashcard,
+  FlashcardInput,
+  FlashcardPatch,
+  FlashcardPriority,
+  Subject,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { FlashcardContent } from "./FlashcardContent";
 
@@ -12,6 +19,7 @@ interface FlashcardModalProps {
   subjects: Subject[];
   defaultSubjectId: string | null;
   editing: Flashcard | null;
+  initialPriority?: FlashcardPriority;
   onClose: () => void;
   onCreate: (input: FlashcardInput) => Promise<void>;
   onUpdate: (id: string, patch: FlashcardPatch) => Promise<void>;
@@ -22,6 +30,7 @@ export function FlashcardModal({
   subjects,
   defaultSubjectId,
   editing,
+  initialPriority,
   onClose,
   onCreate,
   onUpdate,
@@ -40,6 +49,7 @@ export function FlashcardModal({
           subjects={subjects}
           defaultSubjectId={defaultSubjectId}
           editing={editing}
+          initialPriority={initialPriority}
           onClose={onClose}
           onCreate={onCreate}
           onUpdate={onUpdate}
@@ -53,6 +63,7 @@ function FlashcardModalForm({
   subjects,
   defaultSubjectId,
   editing,
+  initialPriority,
   onClose,
   onCreate,
   onUpdate,
@@ -64,6 +75,9 @@ function FlashcardModalForm({
   const [back, setBack] = useState(editing?.back ?? "");
   const [parentContext, setParentContext] = useState(editing?.parentContext ?? "");
   const [tagsRaw, setTagsRaw] = useState(() => (editing ? editing.tags.join(", ") : ""));
+  const [priority, setPriority] = useState<FlashcardPriority>(
+    initialPriority ?? editing?.priority ?? "none",
+  );
   const [preview, setPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -93,6 +107,7 @@ function FlashcardModalForm({
           back: back.trim(),
           parentContext: parentContext.trim(),
           tags,
+          priority,
         });
       } else {
         await onCreate({
@@ -101,6 +116,7 @@ function FlashcardModalForm({
           back: back.trim(),
           parentContext: parentContext.trim(),
           tags,
+          priority,
           cardType: "manual",
         });
       }
@@ -224,6 +240,41 @@ function FlashcardModalForm({
             placeholder="Ej. fórmula, examen, tema-2"
             className="w-full rounded-xl bg-surface border border-white/[0.09] px-3 py-2 text-[13px] text-label placeholder:text-label-3 focus:outline-none focus:border-accent/60"
           />
+        </div>
+
+        <div>
+          <label className="block text-[12px] font-medium text-label-2 mb-1.5">
+            Prioridad de repaso
+          </label>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            {(["none", "maintenance", "active", "exam"] as const).map((pid) => {
+              const meta = FLASHCARD_PRIORITY_META[pid];
+              const selected = priority === pid;
+              return (
+                <button
+                  key={pid}
+                  type="button"
+                  onClick={() => setPriority(pid)}
+                  title={meta.description}
+                  className={cn(
+                    "inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[12px] font-medium border transition-colors",
+                    selected
+                      ? meta.activeBtnClass
+                      : "bg-surface border-white/[0.08] text-label-2 hover:text-label hover:bg-white/[0.05]",
+                  )}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: meta.dotColor }}
+                  />
+                  <span className="truncate">{meta.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-label-3 mt-1.5">
+            {FLASHCARD_PRIORITY_META[priority].description}
+          </p>
         </div>
 
         {error && (

@@ -983,13 +983,14 @@ export class SupabaseRepository implements Repository {
   async reviewFlashcard(
     id: string,
     rating: FlashcardRating,
+    desiredRetention?: number,
   ): Promise<{ card: Flashcard; review: FlashcardReview; stats: StudyStats }> {
     const currentRow = check<FlashcardRow>(
       await this.sb.from("flashcards").select("*").eq("id", id).single(),
     );
     const current = toFlashcard(currentRow);
     const now = new Date();
-    const scheduled = scheduleFSRS(current, rating, now);
+    const scheduled = scheduleFSRS(current, rating, now, desiredRetention);
 
     const updatedRow = check<FlashcardRow>(
       await this.sb

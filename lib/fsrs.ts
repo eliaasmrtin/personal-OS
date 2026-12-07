@@ -153,6 +153,7 @@ export function scheduleFSRS(
   >,
   rating: FlashcardRating,
   now = new Date(),
+  desiredRetention = DESIRED_RETENTION,
 ): FSRSScheduleResult {
   const rawNowMs = now.getTime();
   const nowMs = Number.isFinite(rawNowMs) ? rawNowMs : Date.now();
@@ -188,7 +189,7 @@ export function scheduleFSRS(
       dueMs = nowMs + 10 * MS_PER_MINUTE;
     } else {
       state = "review";
-      const days = Math.max(1, nextIntervalDays(stability));
+      const days = Math.max(1, nextIntervalDays(stability, desiredRetention));
       intervalMinutes = days * 24 * 60;
       dueMs = nowMs + days * MS_PER_DAY;
     }
@@ -208,13 +209,16 @@ export function scheduleFSRS(
       dueMs = nowMs + 10 * MS_PER_MINUTE;
     } else if (rating === 3) {
       state = "review";
-      const days = Math.max(1, nextIntervalDays(stability));
+      const days = Math.max(1, nextIntervalDays(stability, desiredRetention));
       intervalMinutes = days * 24 * 60;
       dueMs = nowMs + days * MS_PER_DAY;
     } else {
       state = "review";
-      const goodDays = nextIntervalDays(stability);
-      const easyDays = Math.max(goodDays + 1, nextIntervalDays(stability * W[16]));
+      const goodDays = nextIntervalDays(stability, desiredRetention);
+      const easyDays = Math.max(
+        goodDays + 1,
+        nextIntervalDays(stability * W[16], desiredRetention),
+      );
       intervalMinutes = easyDays * 24 * 60;
       dueMs = nowMs + easyDays * MS_PER_DAY;
     }
@@ -239,13 +243,17 @@ export function scheduleFSRS(
         stability = nextRecallStability(difficulty, sPrev, retrievability, rating);
       }
 
-      const goodDays = nextIntervalDays(stability);
+      const goodDays = nextIntervalDays(stability, desiredRetention);
       let days = goodDays;
       if (rating === 2) {
         // Hard: ligeramente menor o igual que Good, mínimo 1 día
         days = Math.max(1, Math.min(goodDays, Math.round(goodDays * 0.85) || 1));
       } else if (rating === 4) {
-        days = clamp(Math.max(goodDays + 1, nextIntervalDays(stability)), 1, MAX_INTERVAL_DAYS);
+        days = clamp(
+          Math.max(goodDays + 1, nextIntervalDays(stability, desiredRetention)),
+          1,
+          MAX_INTERVAL_DAYS,
+        );
       }
       intervalMinutes = days * 24 * 60;
       dueMs = nowMs + days * MS_PER_DAY;
@@ -274,12 +282,13 @@ export function previewFSRSRatings(
     "dueAt" | "stability" | "difficulty" | "reps" | "lapses" | "state" | "lastReview"
   >,
   now = new Date(),
+  desiredRetention = DESIRED_RETENTION,
 ): Record<FlashcardRating, FSRSScheduleResult> {
   return {
-    1: scheduleFSRS(card, 1, now),
-    2: scheduleFSRS(card, 2, now),
-    3: scheduleFSRS(card, 3, now),
-    4: scheduleFSRS(card, 4, now),
+    1: scheduleFSRS(card, 1, now, desiredRetention),
+    2: scheduleFSRS(card, 2, now, desiredRetention),
+    3: scheduleFSRS(card, 3, now, desiredRetention),
+    4: scheduleFSRS(card, 4, now, desiredRetention),
   };
 }
 
