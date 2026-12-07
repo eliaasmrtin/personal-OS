@@ -23,6 +23,7 @@ import {
   type ImportedFileEntry,
 } from "@/lib/folder-import";
 import { isCardDue } from "@/lib/fsrs";
+import { deletePdfAnnotations } from "@/lib/pdf-annotations";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import { ensureSeed } from "@/lib/seed";
 import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
@@ -341,6 +342,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
 
     if (target.kind === "pdf") {
       await repo.deletePdf(target.item);
+      void deletePdfAnnotations(target.item.id);
       setPdfs((prev) => prev.filter((p) => p.id !== target.item.id));
       if (activePdfId === target.item.id) setActivePdfId(null);
       if (aiPdfId === target.item.id) setAiPdfId(null);
