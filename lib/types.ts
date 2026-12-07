@@ -795,7 +795,8 @@ export interface FlashcardsAIRequestBody {
   subjectName?: string;
   note?: { title: string; content: string } | null;
   pdf?: { name: string; base64: string } | null;
-  count?: number;
+  /** Número estimado de bloques; si es null o se omite, la IA decide cuántos crear. */
+  count?: number | null;
   focus?: string;
   reasoning?: AIReasoningMode;
 }

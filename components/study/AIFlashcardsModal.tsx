@@ -124,7 +124,8 @@ function AIFlashcardsModalBody({
       ? `Flashcards · ${note.title || "Apunte"}`
       : "Flashcards IA";
 
-  const [count, setCount] = useState(10);
+  const [countMode, setCountMode] = useState<"auto" | "manual">("auto");
+  const [manualCount, setManualCount] = useState("10");
   const [focus, setFocus] = useState("");
   const [saveMode, setSaveMode] = useState<"new_note" | "current_note">("new_note");
   const [noteTitle, setNoteTitle] = useState(defaultTitle);
@@ -155,6 +156,16 @@ function AIFlashcardsModalBody({
   );
 
   async function handleGenerate() {
+    let countPayload: number | null = null;
+    if (countMode === "manual") {
+      const parsed = Number.parseInt(manualCount.trim(), 10);
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 60) {
+        setError("Introduce un número válido de flashcards (entre 1 y 60) o usa Predeterminado.");
+        return;
+      }
+      countPayload = parsed;
+    }
+
     setLoading(true);
     setError(null);
     setBlocks([]);
@@ -185,8 +196,9 @@ function AIFlashcardsModalBody({
           subjectName: subject?.name,
           note: note ? { title: note.title, content: note.content } : null,
           pdf: pdfPayload,
-          count,
+          count: countPayload,
           focus: focus.trim() || undefined,
+          reasoning: "deep",
         }),
       });
 
@@ -264,28 +276,53 @@ function AIFlashcardsModalBody({
         {/* Configuración de generación */}
         <div className="rounded-xl bg-surface border border-white/[0.07] p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[12px] text-label-2">
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-label-2">
               {pdf ? (
                 <FileText className="w-3.5 h-3.5 text-accent" />
               ) : (
                 <Sparkles className="w-3.5 h-3.5 text-accent" />
               )}
-              <span>Cantidad objetivo:</span>
+              <span>Cantidad estimada:</span>
               <div className="inline-flex items-center rounded-lg bg-elevated p-0.5 border border-white/[0.07]">
-                {[6, 10, 15].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => setCount(n)}
-                    className={cn(
-                      "rounded-md px-2.5 py-0.5 text-[11.5px] font-medium transition-colors",
-                      count === n ? "bg-accent text-white" : "text-label-2 hover:text-label",
-                    )}
-                  >
-                    {n}
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => setCountMode("auto")}
+                  className={cn(
+                    "rounded-md px-2.5 py-0.5 text-[11.5px] font-medium transition-colors",
+                    countMode === "auto" ? "bg-accent text-white" : "text-label-2 hover:text-label",
+                  )}
+                  title="La IA decide cuántas flashcards generar según el contenido"
+                >
+                  Predeterminado
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCountMode("manual")}
+                  className={cn(
+                    "rounded-md px-2.5 py-0.5 text-[11.5px] font-medium transition-colors",
+                    countMode === "manual" ? "bg-accent text-white" : "text-label-2 hover:text-label",
+                  )}
+                >
+                  A mano
+                </button>
               </div>
+              {countMode === "manual" && (
+                <div className="inline-flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    step={1}
+                    autoFocus
+                    value={manualCount}
+                    onChange={(e) => setManualCount(e.target.value)}
+                    placeholder="10"
+                    aria-label="Número estimado de flashcards"
+                    className="w-16 rounded-lg bg-elevated border border-white/[0.07] px-2 py-0.5 text-[12px] text-label text-center tabular-nums focus:outline-none focus:border-accent/60"
+                  />
+                  <span className="text-[11px] text-label-3">aprox.</span>
+                </div>
+              )}
             </div>
 
             <button
@@ -297,7 +334,7 @@ function AIFlashcardsModalBody({
               {loading ? (
                 <>
                   <LoaderCircle className="w-3.5 h-3.5 animate-spin" />
-                  <span>Generando…</span>
+                  <span>Generando con Hydrogen…</span>
                 </>
               ) : (
                 <>
@@ -307,6 +344,12 @@ function AIFlashcardsModalBody({
               )}
             </button>
           </div>
+
+          <p className="text-[11px] text-label-3">
+            {countMode === "auto"
+              ? "Predeterminado: Gemini 4 Hydrogen decidirá cuántas flashcards crear según el contenido."
+              : "La IA usará este número como referencia aproximada (Gemini 4 Hydrogen)."}
+          </p>
 
           <input
             type="text"

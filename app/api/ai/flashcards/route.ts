@@ -142,14 +142,21 @@ export async function POST(req: Request) {
     );
   }
 
-  const targetCount = Math.min(25, Math.max(3, Number(body.count) || 10));
+  const rawCount = body.count;
+  const hasManualCount =
+    typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount > 0;
+  const targetCount = hasManualCount
+    ? Math.min(60, Math.max(1, Math.round(rawCount)))
+    : null;
   const systemParts: string[] = [FLASHCARDS_SYSTEM_PROMPT];
   if (body.subjectName?.trim()) {
     systemParts.push(`Asignatura: ${body.subjectName.trim()}`);
   }
 
   const userParts: string[] = [
-    `Genera aproximadamente ${targetCount} bloques de flashcards en sintaxis RemNote cubriendo los conceptos, fórmulas, definiciones y teoremas más importantes del material.`,
+    targetCount !== null
+      ? `Genera aproximadamente ${targetCount} bloques de flashcards en sintaxis RemNote cubriendo los conceptos, fórmulas, definiciones y teoremas más importantes del material.`
+      : `Analiza la extensión, densidad conceptual y relevancia del material y genera el número de bloques de flashcards en sintaxis RemNote que consideres oportuno (sin rellenar con tarjetas triviales ni omitir conceptos clave) para cubrir bien los conceptos, fórmulas, definiciones y teoremas importantes.`,
   ];
 
   if (body.focus?.trim()) {
@@ -199,7 +206,7 @@ export async function POST(req: Request) {
       system: systemParts.join("\n\n"),
       messages,
       attachments,
-      reasoning: body.reasoning ?? "fast",
+      reasoning: body.reasoning ?? "deep",
       responseSchema: RESPONSE_SCHEMA,
       signal: req.signal,
     })) {

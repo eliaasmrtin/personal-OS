@@ -22,7 +22,7 @@ function getVapidSubject(): string {
   if (raw && (raw.startsWith("mailto:") || raw.startsWith("https://"))) {
     return raw;
   }
-  return "mailto:noreply@personal-os.local";
+  return "https://personal-os-v9l2.vercel.app";
 }
 
 export function isWebPushConfigured(): boolean {
@@ -140,7 +140,7 @@ export async function sendWebPush(
   try {
     await sendNotification(target, JSON.stringify(payload), {
       TTL: 60 * 60 * 12,
-      urgency: "normal",
+      urgency: "high",
     });
     return { ok: true };
   } catch (err) {
@@ -150,6 +150,13 @@ export async function sendWebPush(
         : undefined;
     const message = err instanceof Error ? err.message : "Error enviando notificación push.";
     const gone = statusCode === 404 || statusCode === 410;
+    let host = "unknown";
+    try {
+      host = new URL(sub.endpoint).hostname;
+    } catch {
+      // ignore
+    }
+    console.error("[web-push] send failed", { statusCode, host, error: message });
     return { ok: false, gone, statusCode, error: message };
   }
 }
