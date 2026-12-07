@@ -12,16 +12,27 @@ import type {
   BriefingPreferencesInput,
   DailyBriefing,
   DailyBriefingInput,
+  Exam,
+  ExamInput,
+  ExamPatch,
+  Flashcard,
+  FlashcardInput,
+  FlashcardPatch,
+  FlashcardRating,
+  FlashcardReview,
   Note,
   NoteInput,
   PdfDocument,
   PortfolioPosition,
   PortfolioPositionInput,
+  StudyStats,
   Subject,
   SubjectInput,
+  SyncNoteFlashcardsResult,
   Transaction,
   TransactionInput,
 } from "./types";
+import type { ParsedFlashcard } from "./remnote-parser";
 
 export type RepositoryKind = "local" | "supabase";
 
@@ -37,6 +48,7 @@ export interface Repository {
 
   // Apuntes
   listNotes(subjectId: string): Promise<Note[]>;
+  listAllNotes(): Promise<Note[]>;
   getLatestNote(): Promise<Note | null>;
   createNote(subjectId: string, input?: Partial<NoteInput>): Promise<Note>;
   updateNote(id: string, patch: Partial<NoteInput>): Promise<Note>;
@@ -71,6 +83,30 @@ export interface Repository {
   saveDailyBriefing(input: DailyBriefingInput): Promise<DailyBriefing>;
   getBriefingPreferences(): Promise<BriefingPreferences>;
   saveBriefingPreferences(input: BriefingPreferencesInput): Promise<BriefingPreferences>;
+
+  // Fase 5A · Flashcards RemNote + FSRS
+  listFlashcards(subjectId?: string): Promise<Flashcard[]>;
+  createFlashcard(input: FlashcardInput): Promise<Flashcard>;
+  updateFlashcard(id: string, patch: FlashcardPatch): Promise<Flashcard>;
+  deleteFlashcard(id: string): Promise<void>;
+  syncNoteFlashcards(
+    noteId: string,
+    subjectId: string,
+    parsed: ParsedFlashcard[],
+  ): Promise<SyncNoteFlashcardsResult>;
+  reviewFlashcard(
+    id: string,
+    rating: FlashcardRating,
+  ): Promise<{ card: Flashcard; review: FlashcardReview; stats: StudyStats }>;
+  getStudyStats(): Promise<StudyStats>;
+
+  // Fase 5B · Imágenes de Oclusión y Exámenes (Clases y PAU)
+  uploadFlashcardImage(subjectId: string, file: File | Blob): Promise<string>;
+  getFlashcardImageBlob(imageRef: string): Promise<Blob>;
+  listExams(): Promise<Exam[]>;
+  createExam(input: ExamInput): Promise<Exam>;
+  updateExam(id: string, patch: ExamPatch): Promise<Exam>;
+  deleteExam(id: string): Promise<void>;
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;

@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, Download, ExternalLink, FileText, LoaderCircle, MessageSquare } from "lucide-react";
+import {
+  ArrowLeft,
+  Download,
+  ExternalLink,
+  FileText,
+  LoaderCircle,
+  MessageSquare,
+  Wand2,
+} from "lucide-react";
 import type { Repository } from "@/lib/storage";
 import type { PdfDocument } from "@/lib/types";
 import { downloadBlob, formatBytes } from "@/lib/utils";
@@ -11,6 +19,7 @@ interface PdfViewerProps {
   pdf: PdfDocument;
   onClose: () => void;
   onAskAi: (pdf: PdfDocument) => void;
+  onGenerateFlashcards?: (pdf: PdfDocument) => void;
 }
 
 type PdfLoadState =
@@ -18,7 +27,7 @@ type PdfLoadState =
   | { pdfId: string; url: null; blob: null; error: string }
   | null;
 
-export function PdfViewer({ repo, pdf, onClose, onAskAi }: PdfViewerProps) {
+export function PdfViewer({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: PdfViewerProps) {
   const [state, setState] = useState<PdfLoadState>(null);
 
   useEffect(() => {
@@ -73,6 +82,17 @@ export function PdfViewer({ repo, pdf, onClose, onAskAi }: PdfViewerProps) {
         </div>
 
         <div className="flex items-center gap-2">
+          {onGenerateFlashcards && (
+            <button
+              type="button"
+              onClick={() => onGenerateFlashcards(pdf)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent/14 hover:bg-accent/22 border border-accent/30 px-3 py-1.5 text-[12px] font-medium text-accent transition-colors"
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Generar flashcards con IA</span>
+              <span className="sm:hidden">IA Cards</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onAskAi(pdf)}

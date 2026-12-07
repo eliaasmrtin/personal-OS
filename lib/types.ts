@@ -627,3 +627,195 @@ export interface WorkspaceAIRequestBody {
   timeZone?: string;
   reasoning?: AIReasoningMode;
 }
+
+// -----------------------------------------------------------------------------
+// Fase 5A · Sistema de Flashcards estilo RemNote + FSRS
+// -----------------------------------------------------------------------------
+
+export type StudySubTab = "notes" | "flashcards" | "exams";
+
+export type FlashcardType =
+  | "basic_forward"
+  | "basic_reverse"
+  | "bidirectional"
+  | "concept"
+  | "descriptor"
+  | "multiline"
+  | "cloze"
+  | "image_occlusion"
+  | "manual";
+
+export type OcclusionMode = "hide_all_guess_one" | "hide_one";
+
+export interface OcclusionBox {
+  id: string;
+  /** Cajas con el mismo número de grupo se ocultan/revelan juntas en una misma tarjeta. */
+  group: number;
+  /** Coordenadas normalizadas en porcentaje (0..100) respecto a la imagen. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label?: string;
+}
+
+export interface ImageOcclusionData {
+  /** Ruta en Supabase Storage (`<uid>/<subject>/<id>.ext`), `local-img:<id>` o data URL. */
+  imageRef: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  mode: OcclusionMode;
+  boxes: OcclusionBox[];
+  /** Grupo de caja(s) que esta flashcard concreta pregunta. */
+  targetGroup: number;
+  caption?: string;
+}
+
+export type FlashcardState = "new" | "learning" | "review" | "relearning";
+
+/** 1 = Otra vez · 2 = Difícil · 3 = Bien · 4 = Fácil */
+export type FlashcardRating = 1 | 2 | 3 | 4;
+
+export interface Flashcard {
+  id: string;
+  subjectId: string;
+  noteId: string | null;
+  sourceHash: string | null;
+  cardType: FlashcardType;
+  front: string;
+  back: string;
+  parentContext: string;
+  tags: string[];
+  imageOcclusion?: ImageOcclusionData | null;
+  archived: boolean;
+  dueAt: string;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  state: FlashcardState;
+  lastReview: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlashcardInput {
+  subjectId: string;
+  noteId?: string | null;
+  sourceHash?: string | null;
+  cardType?: FlashcardType;
+  front: string;
+  back: string;
+  parentContext?: string;
+  tags?: string[];
+  imageOcclusion?: ImageOcclusionData | null;
+}
+
+export interface FlashcardPatch {
+  subjectId?: string;
+  front?: string;
+  back?: string;
+  parentContext?: string;
+  tags?: string[];
+  imageOcclusion?: ImageOcclusionData | null;
+  cardType?: FlashcardType;
+  archived?: boolean;
+  dueAt?: string;
+  stability?: number;
+  difficulty?: number;
+  reps?: number;
+  lapses?: number;
+  state?: FlashcardState;
+  lastReview?: string | null;
+}
+
+export interface FlashcardReview {
+  id: string;
+  flashcardId: string | null;
+  subjectId: string;
+  rating: FlashcardRating;
+  prevState: FlashcardState;
+  nextState: FlashcardState;
+  intervalDays: number;
+  reviewedAt: string;
+}
+
+export interface StudyStats {
+  currentStreak: number;
+  longestStreak: number;
+  lastStudyDate: string | null;
+  totalReviews: number;
+  todayReviews: number;
+  todayDate: string | null;
+  updatedAt: string;
+}
+
+export interface SyncNoteFlashcardsResult {
+  created: number;
+  updated: number;
+  archived: number;
+  deleted: number;
+  cards: Flashcard[];
+}
+
+export interface GeneratedFlashcardBlock {
+  id: string;
+  /** Bloque listo en sintaxis RemNote (ej. `Derivada de $\sin x$ >> $\cos x$`) */
+  syntax: string;
+  /** Contexto/encabezado sugerido */
+  context?: string;
+  /** Etiquetas sugeridas */
+  tags?: string[];
+}
+
+export interface FlashcardsAIRequestBody {
+  subjectName?: string;
+  note?: { title: string; content: string } | null;
+  pdf?: { name: string; base64: string } | null;
+  count?: number;
+  focus?: string;
+  reasoning?: AIReasoningMode;
+}
+
+export interface FlashcardsAIResponse {
+  blocks: GeneratedFlashcardBlock[];
+  providerLabel?: string;
+  model?: string;
+}
+
+// -----------------------------------------------------------------------------
+// Fase 5B · Gestor de Exámenes (Clases y PAU) + Planificador Automático
+// -----------------------------------------------------------------------------
+
+export type ExamModality = "course" | "pau";
+
+export interface Exam {
+  id: string;
+  title: string;
+  modality: ExamModality;
+  /** Formato YYYY-MM-DD */
+  examDate: string;
+  /** Formato HH:mm (opcional) */
+  examTime: string | null;
+  subjectIds: string[];
+  noteIds: string[];
+  tags: string[];
+  calendarEventId: string | null;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExamInput {
+  title: string;
+  modality: ExamModality;
+  examDate: string;
+  examTime?: string | null;
+  subjectIds: string[];
+  noteIds?: string[];
+  tags?: string[];
+  calendarEventId?: string | null;
+  notes?: string;
+}
+
+export type ExamPatch = Partial<ExamInput>;

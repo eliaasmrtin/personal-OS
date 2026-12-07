@@ -23,8 +23,10 @@ import {
 import { AGENDA_DEMO_KEY } from "@/components/agenda/AgendaWorkspace";
 import { Money, usePrivacyMode } from "@/components/finance/PrivacyValue";
 import { BRIEFING_CATEGORY_MAP, DEFAULT_BRIEFING_PREFERENCES } from "@/lib/briefing-catalog";
+import { formatExamCountdown, getDaysUntilExam } from "@/lib/exam-scheduler";
 import { formatPct } from "@/lib/finance-catalog";
 import { ensureFinanceSeed } from "@/lib/finance-seed";
+import { isCardDue } from "@/lib/fsrs";
 import { createDemoEmails, createDemoEvents } from "@/lib/google-demo";
 import { ensureSeed } from "@/lib/seed";
 import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
@@ -37,6 +39,8 @@ import type {
   BriefingPreferencesInput,
   DailyBriefing,
   DailyBriefingInput,
+  Exam,
+  Flashcard,
   GoogleSummaryResponse,
   Note,
   PortfolioPosition,
@@ -101,6 +105,8 @@ export function BriefingWorkspace() {
   // Pulso de estudio
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [latestNote, setLatestNote] = useState<Note | null>(null);
+  const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
+  const [exams, setExams] = useState<Exam[]>([]);
 
   // Pulso Agenda y Correo (Fase 4)
   const [googleSummary, setGoogleSummary] = useState<GoogleSummaryResponse | null>(null);
@@ -172,7 +178,7 @@ export function BriefingWorkspace() {
       try {
         await Promise.all([ensureSeed(activeRepo), ensureFinanceSeed(activeRepo)]);
 
-        const [accList, posList, subjList, lastNote, prefs, cachedBriefing] =
+        const [accList, posList, subjList, lastNote, prefs, cachedBriefing, cardList, examList] =
           await Promise.all([
             activeRepo.listAccounts(),
             activeRepo.listPositions(),
@@ -180,6 +186,8 @@ export function BriefingWorkspace() {
             activeRepo.getLatestNote(),
             activeRepo.getBriefingPreferences(),
             activeRepo.getDailyBriefing(dateKey),
+            activeRepo.listFlashcards().catch(() => [] as Flashcard[]),
+            activeRepo.listExams().catch(() => [] as Exam[]),
           ]);
 
         setAccounts(accList);
@@ -187,6 +195,8 @@ export function BriefingWorkspace() {
         setSubjects(subjList);
         setLatestNote(lastNote);
         setPreferences(prefs);
+        setFlashcards(cardList);
+        setExams(examList);
 
         // Cotizaciones en segundo plano para el Pulso Económico
         const tickers = posList.map((p) => p.ticker);
@@ -290,6 +300,19 @@ export function BriefingWorkspace() {
     () => (latestNote ? subjects.find((s) => s.id === latestNote.subjectId) ?? null : null),
     [latestNote, subjects],
   );
+
+  const dueFlashcardsCount = useMemo(
+    () => flashcards.filter((c) => isCardDue(c)).length,
+    [flashcards],
+  );
+
+  const nextExam = useMemo(() => {
+    const upcoming = exams
+      .map((exam) => ({ exam, days: getDaysUntilExam(exam.examDate) }))
+      .filter((item) => item.days >= 0)
+      .sort((a, b) => a.days - b.days);
+    return upcoming[0] ?? null;
+  }, [exams]);
 
   function handleDeepenNews(item: BriefingNewsItem) {
     setSelectedNews(item);
@@ -478,57 +501,110 @@ export function BriefingWorkspace() {
                   </div>
                 </Link>
 
-                {/* Tarjeta 2: Último Estudio */}
-                <Link
-                  href={
-                    latestNote
-                      ? `/estudio?subject=${encodeURIComponent(latestNote.subjectId)}&note=${encodeURIComponent(latestNote.id)}`
-                      : "/estudio"
-                  }
-                  className="group rounded-xl bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.14] p-4 transition-colors flex flex-col justify-between gap-3"
-                >
+                {/* Tarjeta 2: Estudio (Repaso diario + Próximo examen) */}
+                <div className="group rounded-xl bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.14] p-4 transition-colors flex flex-col justify-between gap-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.1em] text-label-3">
+                    <Link
+                      href={
+                        dueFlashcardsCount > 0
+                          ? "/estudio?tab=flashcards&autostart=1"
+                          : nextExam
+                            ? "/estudio?tab=exams"
+                            : latestNote
+                              ? `/estudio?subject=${encodeURIComponent(latestNote.subjectId)}&note=${encodeURIComponent(latestNote.id)}`
+                              : "/estudio"
+                      }
+                      className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.1em] text-label-3 hover:text-label transition-colors"
+                    >
                       <GraduationCap className="w-3.5 h-3.5 text-sys-purple" />
-                      <span>Último estudio</span>
-                    </span>
-                    <ArrowUpRight className="w-3.5 h-3.5 text-label-3 group-hover:text-label transition-colors" />
+                      <span>Estudio hoy</span>
+                    </Link>
+
+                    <Link
+                      href={
+                        dueFlashcardsCount > 0
+                          ? "/estudio?tab=flashcards&autostart=1"
+                          : "/estudio?tab=flashcards"
+                      }
+                      aria-label="Abrir sesión de estudio"
+                    >
+                      <ArrowUpRight className="w-3.5 h-3.5 text-label-3 group-hover:text-label transition-colors" />
+                    </Link>
                   </div>
 
-                  <div className="min-w-0">
-                    {latestNote ? (
-                      <>
-                        <div className="flex items-center gap-1.5 text-[11px] text-label-3">
-                          {latestSubject && (
-                            <span
-                              className="w-1.5 h-1.5 rounded-full shrink-0"
-                              style={{ backgroundColor: latestSubject.color }}
-                            />
+                  <div className="min-w-0 space-y-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="text-[14.5px] font-semibold text-label tabular-nums">
+                        {dueFlashcardsCount > 0
+                          ? `${dueFlashcardsCount} ${dueFlashcardsCount === 1 ? "tarjeta pendiente" : "tarjetas pendientes"}`
+                          : "Repasos al día"}
+                      </div>
+                      {flashcards.length > 0 && (
+                        <span className="text-[11px] font-mono text-label-3 shrink-0">
+                          {flashcards.length} total
+                        </span>
+                      )}
+                    </div>
+
+                    {nextExam ? (
+                      <Link
+                        href="/estudio?tab=exams"
+                        className="flex items-center justify-between gap-2 rounded-lg bg-canvas/70 border border-white/[0.06] px-2.5 py-1.5 hover:border-white/[0.12] transition-colors"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {nextExam.exam.modality === "pau" && (
+                            <span className="rounded px-1.5 py-0.2 bg-sys-purple/20 text-sys-purple text-[10px] font-semibold shrink-0">
+                              PAU
+                            </span>
                           )}
-                          <span className="truncate">
-                            {latestSubject?.name ?? "Asignatura"} ·{" "}
-                            {formatRelative(latestNote.updatedAt)}
+                          <span className="text-[12px] text-label truncate">
+                            {nextExam.exam.title}
                           </span>
                         </div>
-                        <div className="mt-1 text-[14px] font-medium text-label truncate">
-                          {latestNote.title || "Sin título"}
-                        </div>
-                        <div className="mt-1 text-[11.5px] text-accent group-hover:text-accent-hover transition-colors">
-                          Retomar apunte →
-                        </div>
-                      </>
+                        <span className="text-[11px] font-mono text-sys-orange shrink-0">
+                          {formatExamCountdown(nextExam.days)}
+                        </span>
+                      </Link>
+                    ) : latestNote ? (
+                      <div className="flex items-center gap-1.5 text-[11.5px] text-label-3 truncate">
+                        {latestSubject && (
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: latestSubject.color }}
+                          />
+                        )}
+                        <span className="truncate">
+                          {latestNote.title || "Sin título"} · {formatRelative(latestNote.updatedAt)}
+                        </span>
+                      </div>
                     ) : (
-                      <>
-                        <div className="text-[14px] font-medium text-label">
-                          Sin apuntes todavía
-                        </div>
-                        <div className="mt-1 text-[11.5px] text-label-3">
-                          Abrir Modo Estudio →
-                        </div>
-                      </>
+                      <div className="text-[12px] text-label-3">
+                        Crea apuntes o flashcards para empezar
+                      </div>
                     )}
+
+                    <div className="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
+                      <Link
+                        href={
+                          dueFlashcardsCount > 0
+                            ? "/estudio?tab=flashcards&autostart=1"
+                            : "/estudio?tab=flashcards"
+                        }
+                        className="text-accent hover:text-accent-hover font-medium transition-colors"
+                      >
+                        {dueFlashcardsCount > 0 ? "Empezar sesión de hoy →" : "Ir a Flashcards →"}
+                      </Link>
+                      {latestNote && (
+                        <Link
+                          href={`/estudio?subject=${encodeURIComponent(latestNote.subjectId)}&note=${encodeURIComponent(latestNote.id)}`}
+                          className="text-label-3 hover:text-label-2 transition-colors truncate"
+                        >
+                          Apunte
+                        </Link>
+                      )}
+                    </div>
                   </div>
-                </Link>
+                </div>
 
                 {/* Tarjeta 3: Agenda y Correo (en tiempo real o demo) */}
                 <Link

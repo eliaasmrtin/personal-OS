@@ -247,6 +247,175 @@ drop policy if exists "briefing_preferences_owner" on public.briefing_preference
 create policy "briefing_preferences_owner" on public.briefing_preferences
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+-- =============================================================================
+-- Fase 5A · Sistema de Flashcards estilo RemNote + Repetición Espaciada (FSRS)
+-- =============================================================================
+
+create table if not exists public.flashcards (
+  id             uuid primary key default gen_random_uuid(),
+  user_id        uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  subject_id     uuid not null references public.subjects (id) on delete cascade,
+  note_id        uuid references public.notes (id) on delete cascade,
+  source_hash    text,
+  card_type      text not null default 'manual' check (
+    card_type in (
+      'basic_forward', 'basic_reverse', 'bidirectional',
+      'concept', 'descriptor', 'multiline', 'cloze', 'image_occlusion', 'manual'
+    )
+  ),
+  front          text not null,
+  back           text not null,
+  parent_context text not null default '',
+  tags           text[] not null default '{}',
+  image_occlusion jsonb,
+  archived       boolean not null default false,
+  due_at         timestamptz not null default now(),
+  stability      double precision not null default 0,
+  difficulty     double precision not null default 0,
+  reps           integer not null default 0,
+  lapses         integer not null default 0,
+  state          text not null default 'new' check (state in ('new', 'learning', 'review', 'relearning')),
+  last_review    timestamptz,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
+);
+
+create index if not exists flashcards_user_due_idx
+  on public.flashcards (user_id, archived, due_at);
+create index if not exists flashcards_subject_idx
+  on public.flashcards (subject_id, archived);
+create index if not exists flashcards_note_hash_idx
+  on public.flashcards (note_id, source_hash);
+
+drop trigger if exists flashcards_updated_at on public.flashcards;
+create trigger flashcards_updated_at
+  before update on public.flashcards
+  for each row execute function public.set_updated_at();
+
+create table if not exists public.flashcard_reviews (
+  id             uuid primary key default gen_random_uuid(),
+  user_id        uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  flashcard_id   uuid references public.flashcards (id) on delete set null,
+  subject_id     uuid not null references public.subjects (id) on delete cascade,
+  rating         smallint not null check (rating between 1 and 4),
+  prev_state     text not null check (prev_state in ('new', 'learning', 'review', 'relearning')),
+  next_state     text not null check (next_state in ('new', 'learning', 'review', 'relearning')),
+  interval_days  double precision not null default 0,
+  reviewed_at    timestamptz not null default now()
+);
+
+create index if not exists flashcard_reviews_user_date_idx
+  on public.flashcard_reviews (user_id, reviewed_at desc);
+
+create table if not exists public.study_stats (
+  user_id         uuid primary key default auth.uid() references auth.users (id) on delete cascade,
+  current_streak  integer not null default 0,
+  longest_streak  integer not null default 0,
+  last_study_date date,
+  total_reviews   integer not null default 0,
+  today_reviews   integer not null default 0,
+  today_date      date,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+
+drop trigger if exists study_stats_updated_at on public.study_stats;
+create trigger study_stats_updated_at
+  before update on public.study_stats
+  for each row execute function public.set_updated_at();
+
+alter table public.flashcards        enable row level security;
+alter table public.flashcard_reviews enable row level security;
+alter table public.study_stats       enable row level security;
+
+drop policy if exists "flashcards_owner" on public.flashcards;
+create policy "flashcards_owner" on public.flashcards
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "flashcard_reviews_owner" on public.flashcard_reviews;
+create policy "flashcard_reviews_owner" on public.flashcard_reviews
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "study_stats_owner" on public.study_stats;
+create policy "study_stats_owner" on public.study_stats
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- =============================================================================
+-- Fase 5B · Oclusión de Imágenes + Gestor de Exámenes (Clases y PAU)
+-- =============================================================================
+
+-- Migración idempotente si `flashcards` ya existía desde Fase 5A
+alter table public.flashcards
+  add column if not exists image_occlusion jsonb;
+
+alter table public.flashcards
+  drop constraint if exists flashcards_card_type_check;
+
+alter table public.flashcards
+  add constraint flashcards_card_type_check check (
+    card_type in (
+      'basic_forward', 'basic_reverse', 'bidirectional',
+      'concept', 'descriptor', 'multiline', 'cloze', 'image_occlusion', 'manual'
+    )
+  );
+
+create table if not exists public.exams (
+  id                uuid primary key default gen_random_uuid(),
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  title             text not null check (char_length(title) between 1 and 160),
+  modality          text not null default 'course' check (modality in ('course', 'pau')),
+  exam_date         date not null,
+  exam_time         text,
+  subject_ids       uuid[] not null default '{}',
+  note_ids          uuid[] not null default '{}',
+  tags              text[] not null default '{}',
+  calendar_event_id text,
+  notes             text not null default '',
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now()
+);
+
+create index if not exists exams_user_date_idx
+  on public.exams (user_id, exam_date asc);
+
+drop trigger if exists exams_updated_at on public.exams;
+create trigger exams_updated_at
+  before update on public.exams
+  for each row execute function public.set_updated_at();
+
+alter table public.exams enable row level security;
+
+drop policy if exists "exams_owner" on public.exams;
+create policy "exams_owner" on public.exams
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Storage: bucket privado "flashcard-images" con ruta <user_id>/<subject_id>/<image_id>.<ext>
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'flashcard-images',
+  'flashcard-images',
+  false,
+  15728640,
+  array['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+)
+on conflict (id) do nothing;
+
+drop policy if exists "flashcard_images_select_own" on storage.objects;
+create policy "flashcard_images_select_own" on storage.objects
+  for select using (bucket_id = 'flashcard-images' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "flashcard_images_insert_own" on storage.objects;
+create policy "flashcard_images_insert_own" on storage.objects
+  for insert with check (bucket_id = 'flashcard-images' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "flashcard_images_update_own" on storage.objects;
+create policy "flashcard_images_update_own" on storage.objects
+  for update using (bucket_id = 'flashcard-images' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "flashcard_images_delete_own" on storage.objects;
+create policy "flashcard_images_delete_own" on storage.objects
+  for delete using (bucket_id = 'flashcard-images' and (storage.foldername(name))[1] = auth.uid()::text);
+
 -- -----------------------------------------------------------------------------
 -- Permisos explícitos para roles de PostgREST (proyectos Supabase con grants restringidos)
 -- -----------------------------------------------------------------------------
@@ -259,6 +428,10 @@ grant select, insert, update, delete on table
   public.portfolio_positions,
   public.transactions,
   public.daily_briefings,
-  public.briefing_preferences
+  public.briefing_preferences,
+  public.flashcards,
+  public.flashcard_reviews,
+  public.study_stats,
+  public.exams
   to authenticated, service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;

@@ -4,6 +4,8 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DEFAULT_BRIEFING_PREFERENCES } from "./briefing-catalog";
+import { createInitialFSRS, scheduleFSRS } from "./fsrs";
+import type { ParsedFlashcard } from "./remnote-parser";
 import { assertPdf, type Repository } from "./storage";
 import { getSupabase } from "./supabase-client";
 import type {
@@ -18,21 +20,37 @@ import type {
   BriefingPreferencesInput,
   DailyBriefing,
   DailyBriefingInput,
+  Exam,
+  ExamInput,
+  ExamModality,
+  ExamPatch,
+  Flashcard,
+  FlashcardInput,
+  FlashcardPatch,
+  FlashcardRating,
+  FlashcardReview,
+  FlashcardState,
+  FlashcardType,
+  ImageOcclusionData,
   Note,
   NoteInput,
   PdfDocument,
   PortfolioPosition,
   PortfolioPositionInput,
+  StudyStats,
   Subject,
   SubjectInput,
+  SyncNoteFlashcardsResult,
   Transaction,
   TransactionCategory,
   TransactionInput,
   TransactionType,
 } from "./types";
-import { uid } from "./utils";
+import { getLocalDateKey, nowIso, uid } from "./utils";
 
 const BUCKET = "pdfs";
+const IMAGES_BUCKET = "flashcard-images";
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 interface SubjectRow {
   id: string;
@@ -105,6 +123,62 @@ interface BriefingPreferencesRow {
   enabled_categories: BriefingCategory[];
   disabled_feed_ids: string[];
   custom_feeds: BriefingFeedSource[];
+  updated_at: string;
+}
+interface FlashcardRow {
+  id: string;
+  subject_id: string;
+  note_id: string | null;
+  source_hash: string | null;
+  card_type: FlashcardType;
+  front: string;
+  back: string;
+  parent_context: string;
+  tags: string[];
+  image_occlusion: ImageOcclusionData | null;
+  archived: boolean;
+  due_at: string;
+  stability: number | string;
+  difficulty: number | string;
+  reps: number;
+  lapses: number;
+  state: FlashcardState;
+  last_review: string | null;
+  created_at: string;
+  updated_at: string;
+}
+interface ExamRow {
+  id: string;
+  title: string;
+  modality: ExamModality;
+  exam_date: string;
+  exam_time: string | null;
+  subject_ids: string[];
+  note_ids: string[];
+  tags: string[];
+  calendar_event_id: string | null;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+interface FlashcardReviewRow {
+  id: string;
+  flashcard_id: string | null;
+  subject_id: string;
+  rating: FlashcardRating;
+  prev_state: FlashcardState;
+  next_state: FlashcardState;
+  interval_days: number | string;
+  reviewed_at: string;
+}
+interface StudyStatsRow {
+  user_id: string;
+  current_streak: number;
+  longest_streak: number;
+  last_study_date: string | null;
+  total_reviews: number;
+  today_reviews: number;
+  today_date: string | null;
   updated_at: string;
 }
 
@@ -183,6 +257,61 @@ const toBriefingPreferences = (r: BriefingPreferencesRow): BriefingPreferences =
   customFeeds: Array.isArray(r.custom_feeds) ? r.custom_feeds : [],
   updatedAt: r.updated_at,
 });
+const toFlashcard = (r: FlashcardRow): Flashcard => ({
+  id: r.id,
+  subjectId: r.subject_id,
+  noteId: r.note_id,
+  sourceHash: r.source_hash,
+  cardType: r.card_type,
+  front: r.front,
+  back: r.back,
+  parentContext: r.parent_context ?? "",
+  tags: Array.isArray(r.tags) ? r.tags : [],
+  imageOcclusion: r.image_occlusion ?? null,
+  archived: Boolean(r.archived),
+  dueAt: r.due_at,
+  stability: Number(r.stability) || 0,
+  difficulty: Number(r.difficulty) || 0,
+  reps: Number(r.reps) || 0,
+  lapses: Number(r.lapses) || 0,
+  state: r.state,
+  lastReview: r.last_review,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+const toExam = (r: ExamRow): Exam => ({
+  id: r.id,
+  title: r.title,
+  modality: r.modality,
+  examDate: r.exam_date,
+  examTime: r.exam_time,
+  subjectIds: Array.isArray(r.subject_ids) ? r.subject_ids : [],
+  noteIds: Array.isArray(r.note_ids) ? r.note_ids : [],
+  tags: Array.isArray(r.tags) ? r.tags : [],
+  calendarEventId: r.calendar_event_id,
+  notes: r.notes ?? "",
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+const toFlashcardReview = (r: FlashcardReviewRow): FlashcardReview => ({
+  id: r.id,
+  flashcardId: r.flashcard_id,
+  subjectId: r.subject_id,
+  rating: r.rating,
+  prevState: r.prev_state,
+  nextState: r.next_state,
+  intervalDays: Number(r.interval_days) || 0,
+  reviewedAt: r.reviewed_at,
+});
+const toStudyStats = (r: StudyStatsRow): StudyStats => ({
+  currentStreak: Number(r.current_streak) || 0,
+  longestStreak: Number(r.longest_streak) || 0,
+  lastStudyDate: r.last_study_date,
+  totalReviews: Number(r.total_reviews) || 0,
+  todayReviews: Number(r.today_reviews) || 0,
+  todayDate: r.today_date,
+  updatedAt: r.updated_at,
+});
 
 function check<T>(res: { data: T | null; error: { message: string } | null }): T {
   if (res.error) throw new Error(res.error.message);
@@ -256,6 +385,13 @@ export class SupabaseRepository implements Repository {
         .select("*")
         .eq("subject_id", subjectId)
         .order("updated_at", { ascending: false }),
+    );
+    return rows.map(toNote);
+  }
+
+  async listAllNotes(): Promise<Note[]> {
+    const rows = check<NoteRow[]>(
+      await this.sb.from("notes").select("*").order("updated_at", { ascending: false }),
     );
     return rows.map(toNote);
   }
@@ -542,5 +678,421 @@ export class SupabaseRepository implements Repository {
         .single(),
     );
     return toBriefingPreferences(row);
+  }
+
+  // --- Fase 5A · Flashcards RemNote + FSRS -----------------------------------
+
+  async listFlashcards(subjectId?: string): Promise<Flashcard[]> {
+    let query = this.sb
+      .from("flashcards")
+      .select("*")
+      .eq("archived", false)
+      .order("due_at", { ascending: true })
+      .order("created_at", { ascending: true });
+    if (subjectId) query = query.eq("subject_id", subjectId);
+    const rows = check<FlashcardRow[]>(await query);
+    return rows.map(toFlashcard);
+  }
+
+  async createFlashcard(input: FlashcardInput): Promise<Flashcard> {
+    const fsrs = createInitialFSRS();
+    const row = check<FlashcardRow>(
+      await this.sb
+        .from("flashcards")
+        .insert({
+          user_id: await this.userId(),
+          subject_id: input.subjectId,
+          note_id: input.noteId ?? null,
+          source_hash: input.sourceHash ?? null,
+          card_type: input.cardType ?? "manual",
+          front: input.front.trim(),
+          back: input.back.trim(),
+          parent_context: input.parentContext?.trim() ?? "",
+          tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
+          image_occlusion: input.imageOcclusion ?? null,
+          archived: false,
+          due_at: fsrs.dueAt,
+          stability: fsrs.stability,
+          difficulty: fsrs.difficulty,
+          reps: fsrs.reps,
+          lapses: fsrs.lapses,
+          state: fsrs.state,
+          last_review: fsrs.lastReview,
+        })
+        .select()
+        .single(),
+    );
+    return toFlashcard(row);
+  }
+
+  async updateFlashcard(id: string, patch: FlashcardPatch): Promise<Flashcard> {
+    const payload: Record<string, unknown> = {};
+    if (patch.subjectId !== undefined) payload.subject_id = patch.subjectId;
+    if (patch.front !== undefined) payload.front = patch.front.trim();
+    if (patch.back !== undefined) payload.back = patch.back.trim();
+    if (patch.parentContext !== undefined) payload.parent_context = patch.parentContext.trim();
+    if (patch.tags !== undefined) payload.tags = patch.tags.map((t) => t.trim()).filter(Boolean);
+    if (patch.imageOcclusion !== undefined) payload.image_occlusion = patch.imageOcclusion;
+    if (patch.cardType !== undefined) payload.card_type = patch.cardType;
+    if (patch.archived !== undefined) payload.archived = patch.archived;
+    if (patch.dueAt !== undefined) payload.due_at = patch.dueAt;
+    if (patch.stability !== undefined) payload.stability = patch.stability;
+    if (patch.difficulty !== undefined) payload.difficulty = patch.difficulty;
+    if (patch.reps !== undefined) payload.reps = patch.reps;
+    if (patch.lapses !== undefined) payload.lapses = patch.lapses;
+    if (patch.state !== undefined) payload.state = patch.state;
+    if (patch.lastReview !== undefined) payload.last_review = patch.lastReview;
+
+    const row = check<FlashcardRow>(
+      await this.sb.from("flashcards").update(payload).eq("id", id).select().single(),
+    );
+    return toFlashcard(row);
+  }
+
+  async deleteFlashcard(id: string): Promise<void> {
+    check(await this.sb.from("flashcards").delete().eq("id", id));
+  }
+
+  async syncNoteFlashcards(
+    noteId: string,
+    subjectId: string,
+    parsed: ParsedFlashcard[],
+  ): Promise<SyncNoteFlashcardsResult> {
+    const existingRows = check<FlashcardRow[]>(
+      await this.sb.from("flashcards").select("*").eq("note_id", noteId),
+    );
+    const existing = existingRows.map(toFlashcard);
+    const byHash = new Map<string, Flashcard>();
+    for (const card of existing) {
+      if (card.sourceHash) byHash.set(card.sourceHash, card);
+    }
+
+    const userId = await this.userId();
+    const matchedIds = new Set<string>();
+    const unmatchedExisting = new Set(existing.map((c) => c.id));
+    const toInsert: Record<string, unknown>[] = [];
+    const toUpdate: { id: string; payload: Record<string, unknown> }[] = [];
+    const toArchiveIds: string[] = [];
+    const toDeleteIds: string[] = [];
+    const unchangedCards: Flashcard[] = [];
+
+    const fsrsInit = createInitialFSRS();
+
+    for (const p of parsed) {
+      let match = byHash.get(p.sourceHash);
+      if (match && matchedIds.has(match.id)) match = undefined;
+      if (!match) {
+        match = existing.find(
+          (c) =>
+            unmatchedExisting.has(c.id) &&
+            c.cardType === p.cardType &&
+            c.front.trim().toLowerCase() === p.front.trim().toLowerCase(),
+        );
+      }
+
+      if (match) {
+        matchedIds.add(match.id);
+        unmatchedExisting.delete(match.id);
+        const changed =
+          match.front !== p.front ||
+          match.back !== p.back ||
+          match.parentContext !== p.parentContext ||
+          match.sourceHash !== p.sourceHash ||
+          match.subjectId !== subjectId ||
+          match.archived;
+        if (changed) {
+          toUpdate.push({
+            id: match.id,
+            payload: {
+              subject_id: subjectId,
+              source_hash: p.sourceHash,
+              card_type: p.cardType,
+              front: p.front,
+              back: p.back,
+              parent_context: p.parentContext,
+              archived: false,
+            },
+          });
+        } else {
+          unchangedCards.push(match);
+        }
+      } else {
+        toInsert.push({
+          user_id: userId,
+          subject_id: subjectId,
+          note_id: noteId,
+          source_hash: p.sourceHash,
+          card_type: p.cardType,
+          front: p.front,
+          back: p.back,
+          parent_context: p.parentContext,
+          tags: [],
+          archived: false,
+          due_at: fsrsInit.dueAt,
+          stability: fsrsInit.stability,
+          difficulty: fsrsInit.difficulty,
+          reps: fsrsInit.reps,
+          lapses: fsrsInit.lapses,
+          state: fsrsInit.state,
+          last_review: fsrsInit.lastReview,
+        });
+      }
+    }
+
+    for (const old of existing) {
+      if (matchedIds.has(old.id)) continue;
+      if (old.reps > 0) {
+        if (!old.archived) toArchiveIds.push(old.id);
+      } else {
+        toDeleteIds.push(old.id);
+      }
+    }
+
+    const resultCards: Flashcard[] = [...unchangedCards];
+
+    if (toInsert.length > 0) {
+      const inserted = check<FlashcardRow[]>(
+        await this.sb.from("flashcards").insert(toInsert).select(),
+      );
+      resultCards.push(...inserted.map(toFlashcard));
+    }
+
+    for (const u of toUpdate) {
+      const row = check<FlashcardRow>(
+        await this.sb.from("flashcards").update(u.payload).eq("id", u.id).select().single(),
+      );
+      resultCards.push(toFlashcard(row));
+    }
+
+    if (toArchiveIds.length > 0) {
+      check(await this.sb.from("flashcards").update({ archived: true }).in("id", toArchiveIds));
+    }
+
+    if (toDeleteIds.length > 0) {
+      check(await this.sb.from("flashcards").delete().in("id", toDeleteIds));
+    }
+
+    return {
+      created: toInsert.length,
+      updated: toUpdate.length,
+      archived: toArchiveIds.length,
+      deleted: toDeleteIds.length,
+      cards: resultCards,
+    };
+  }
+
+  async reviewFlashcard(
+    id: string,
+    rating: FlashcardRating,
+  ): Promise<{ card: Flashcard; review: FlashcardReview; stats: StudyStats }> {
+    const currentRow = check<FlashcardRow>(
+      await this.sb.from("flashcards").select("*").eq("id", id).single(),
+    );
+    const current = toFlashcard(currentRow);
+    const now = new Date();
+    const scheduled = scheduleFSRS(current, rating, now);
+
+    const updatedRow = check<FlashcardRow>(
+      await this.sb
+        .from("flashcards")
+        .update({
+          due_at: scheduled.card.dueAt,
+          stability: scheduled.card.stability,
+          difficulty: scheduled.card.difficulty,
+          reps: scheduled.card.reps,
+          lapses: scheduled.card.lapses,
+          state: scheduled.card.state,
+          last_review: scheduled.card.lastReview,
+        })
+        .eq("id", id)
+        .select()
+        .single(),
+    );
+
+    const userId = await this.userId();
+    const reviewRow = check<FlashcardReviewRow>(
+      await this.sb
+        .from("flashcard_reviews")
+        .insert({
+          user_id: userId,
+          flashcard_id: current.id,
+          subject_id: current.subjectId,
+          rating,
+          prev_state: current.state,
+          next_state: scheduled.card.state,
+          interval_days: scheduled.intervalDays,
+          reviewed_at: now.toISOString(),
+        })
+        .select()
+        .single(),
+    );
+
+    const prevStatsRow = check<StudyStatsRow | null>(
+      await this.sb.from("study_stats").select("*").maybeSingle(),
+    );
+    const prevStats: StudyStats = prevStatsRow
+      ? toStudyStats(prevStatsRow)
+      : {
+          currentStreak: 0,
+          longestStreak: 0,
+          lastStudyDate: null,
+          totalReviews: 0,
+          todayReviews: 0,
+          todayDate: null,
+          updatedAt: nowIso(),
+        };
+
+    const today = getLocalDateKey(now);
+    const yesterdayDate = new Date(now);
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterday = getLocalDateKey(yesterdayDate);
+
+    let currentStreak = prevStats.currentStreak;
+    if (prevStats.lastStudyDate === today) {
+      currentStreak = Math.max(1, prevStats.currentStreak);
+    } else if (prevStats.lastStudyDate === yesterday) {
+      currentStreak = prevStats.currentStreak + 1;
+    } else {
+      currentStreak = 1;
+    }
+
+    const statsRow = check<StudyStatsRow>(
+      await this.sb
+        .from("study_stats")
+        .upsert(
+          {
+            user_id: userId,
+            current_streak: currentStreak,
+            longest_streak: Math.max(prevStats.longestStreak, currentStreak),
+            last_study_date: today,
+            total_reviews: prevStats.totalReviews + 1,
+            today_reviews: prevStats.todayDate === today ? prevStats.todayReviews + 1 : 1,
+            today_date: today,
+          },
+          { onConflict: "user_id" },
+        )
+        .select()
+        .single(),
+    );
+
+    return {
+      card: toFlashcard(updatedRow),
+      review: toFlashcardReview(reviewRow),
+      stats: toStudyStats(statsRow),
+    };
+  }
+
+  async getStudyStats(): Promise<StudyStats> {
+    const row = check<StudyStatsRow | null>(
+      await this.sb.from("study_stats").select("*").maybeSingle(),
+    );
+    if (!row) {
+      return {
+        currentStreak: 0,
+        longestStreak: 0,
+        lastStudyDate: null,
+        totalReviews: 0,
+        todayReviews: 0,
+        todayDate: null,
+        updatedAt: nowIso(),
+      };
+    }
+    const stats = toStudyStats(row);
+    const today = getLocalDateKey();
+    const yesterdayDate = new Date();
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterday = getLocalDateKey(yesterdayDate);
+    const streakAlive = stats.lastStudyDate === today || stats.lastStudyDate === yesterday;
+    return {
+      ...stats,
+      currentStreak: streakAlive ? stats.currentStreak : 0,
+      todayReviews: stats.todayDate === today ? stats.todayReviews : 0,
+    };
+  }
+
+  // --- Fase 5B · Imágenes de Oclusión y Exámenes (Clases y PAU) ---------------
+
+  async uploadFlashcardImage(subjectId: string, file: File | Blob): Promise<string> {
+    if (file.size > MAX_IMAGE_BYTES) {
+      throw new Error("La imagen supera el límite de 15 MB.");
+    }
+    const userId = await this.userId();
+    const id = uid();
+    const mime = file.type && file.type.startsWith("image/") ? file.type : "image/png";
+    const ext =
+      mime === "image/jpeg"
+        ? "jpg"
+        : mime === "image/webp"
+          ? "webp"
+          : mime === "image/gif"
+            ? "gif"
+            : "png";
+    const path = `${userId}/${subjectId}/${id}.${ext}`;
+    const up = await this.sb.storage
+      .from(IMAGES_BUCKET)
+      .upload(path, file, { contentType: mime, upsert: false });
+    if (up.error) throw new Error(up.error.message);
+    return path;
+  }
+
+  async getFlashcardImageBlob(imageRef: string): Promise<Blob> {
+    if (imageRef.startsWith("data:")) {
+      const res = await fetch(imageRef);
+      return res.blob();
+    }
+    const { data, error } = await this.sb.storage.from(IMAGES_BUCKET).download(imageRef);
+    if (error || !data) throw new Error(error?.message ?? "No se pudo descargar la imagen.");
+    return data;
+  }
+
+  async listExams(): Promise<Exam[]> {
+    const rows = check<ExamRow[]>(
+      await this.sb.from("exams").select("*").order("exam_date", { ascending: true }),
+    );
+    return rows.map(toExam);
+  }
+
+  async createExam(input: ExamInput): Promise<Exam> {
+    const row = check<ExamRow>(
+      await this.sb
+        .from("exams")
+        .insert({
+          user_id: await this.userId(),
+          title: input.title.trim() || "Examen",
+          modality: input.modality,
+          exam_date: input.examDate,
+          exam_time: input.examTime?.trim() || null,
+          subject_ids: [...new Set(input.subjectIds)],
+          note_ids: [...new Set(input.noteIds ?? [])],
+          tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
+          calendar_event_id: input.calendarEventId ?? null,
+          notes: input.notes?.trim() ?? "",
+        })
+        .select()
+        .single(),
+    );
+    return toExam(row);
+  }
+
+  async updateExam(id: string, patch: ExamPatch): Promise<Exam> {
+    const payload: Record<string, unknown> = {};
+    if (patch.title !== undefined) payload.title = patch.title.trim() || "Examen";
+    if (patch.modality !== undefined) payload.modality = patch.modality;
+    if (patch.examDate !== undefined) payload.exam_date = patch.examDate;
+    if (patch.examTime !== undefined) payload.exam_time = patch.examTime?.trim() || null;
+    if (patch.subjectIds !== undefined) payload.subject_ids = [...new Set(patch.subjectIds)];
+    if (patch.noteIds !== undefined) payload.note_ids = [...new Set(patch.noteIds)];
+    if (patch.tags !== undefined) payload.tags = patch.tags.map((t) => t.trim()).filter(Boolean);
+    if (patch.calendarEventId !== undefined) payload.calendar_event_id = patch.calendarEventId;
+    if (patch.notes !== undefined) payload.notes = patch.notes.trim();
+
+    const row = check<ExamRow>(
+      await this.sb.from("exams").update(payload).eq("id", id).select().single(),
+    );
+    return toExam(row);
+  }
+
+  async deleteExam(id: string): Promise<void> {
+    check(await this.sb.from("exams").delete().eq("id", id));
   }
 }

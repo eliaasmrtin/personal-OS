@@ -63,6 +63,24 @@ Leyenda: `[x]` hecho · `[ ]` pendiente
 - [x] Panel lateral IA de Agenda y Correo (`/api/ai/workspace`) con acciones rápidas de huecos de estudio, correos urgentes y detección de exámenes/entregas + conexión en tiempo real con la 3ª tarjeta del Pulso Diario en Morning Briefing
 - [x] Documentación actualizada: `.env.example`, `GOOGLE_OAUTH_SETUP.md`, `ARQUITECTURA.md` y `PLAN.md`
 
+## Fase 5A — Flashcards estilo RemNote + Repetición Espaciada (FSRS) ✅
+
+- [x] Segmented Control estilo Apple en la cabecera de Modo Estudio: **Apuntes y PDFs**, **Flashcards** (con badge de pendientes) y **Exámenes y PAU** (placeholder listo para Fase 5B)
+- [x] Parser exacto de sintaxis RemNote (`lib/remnote-parser.ts`) con soporte completo de Markdown y LaTeX (`$...$` y `$$...$$`): básicas direccionales (`>>`, `<<`, `<>`), Concepto (`::`), Descriptor con contexto jerárquico (`;;`), Multi-línea (`>>>`, `<<<`, `<->`, `:::`) y Cloze con llaves LaTeX anidadas (`{{...}}`, `{{c1::...}}`)
+- [x] Sincronización automática Apunte ↔ Flashcards al guardar (conservando historial FSRS por `source_hash` y archivando/eliminando borradas), indicador en vivo **"X flashcards"** en el editor, popover **"Sintaxis RemNote"** con inserción en 1 clic y creación de tarjetas manuales con etiquetas
+- [x] Motor FSRS-5 en `lib/fsrs.ts` + Sesión de Repaso en Modo Enfoque total (`ReviewSession`) con progreso, contexto padre, renderizado KaTeX + Cloze `[ … ]`, atajos de teclado (`Espacio`/`Enter`, `1`–`4`), 4 botones con intervalos calculados, edición sobre la marcha y enlace al apunte original
+- [x] Dashboard y explorador de Flashcards (`FlashcardsWorkspace`): pendientes hoy, nuevas, aprendidas, racha consecutiva, mazos por asignatura ("Todo pendiente" / "Solo esta asignatura") y filtros
+- [x] Generación automática con IA (`/api/ai/flashcards` + `AIFlashcardsModal`) desde el editor de apuntes y desde el visor de PDFs, con previsualización, selección individual e inserción en apunte o guardado directo en el mazo
+- [x] Persistencia en Supabase (`flashcards`, `flashcard_reviews`, `study_stats` con RLS en `supabase/schema.sql`) + IndexedDB local v4 (`lib/storage-local.ts` y `lib/storage-supabase.ts`)
+
+## Fase 5B — Oclusión de Imágenes + Gestor de Exámenes (Clases y PAU) ✅
+
+- [x] Flashcards de Oclusión de Imágenes (`ImageOcclusionModal` + `ImageOcclusionView`): subir/arrastrar/pegar (`Ctrl+V`) imagen, dibujar/mover/redimensionar/agrupar rectángulos numerados, modos *"Ocultar todas y preguntar una"* vs *"Ocultar solo la que se pregunta"*, animación de revelado en `ReviewSession` y almacenamiento en bucket `flashcard-images` / IndexedDB v5
+- [x] Gestor de Exámenes (`ExamsWorkspace` + `ExamModal`): alta/edición para **Clase / Curso** y **PAU**, fecha/hora con cuenta atrás, alcance automático por asignaturas/apuntes/etiquetas y sincronización opcional con Google Calendar (`/api/google/calendar`)
+- [x] Planificador Automático de Exámenes (`lib/exam-scheduler.ts`): diagnóstico en tiempo real (totales, nuevas, vencen tras el examen, baja estabilidad, `% de Preparación` proyectado con FSRS), meta diaria exacta, cola priorizada *"Estudiar cola del examen de hoy"* y **Centro PAU** unificado con desglose por materia y **Simulacro PAU Mixto**
+- [x] Conexión con Morning Briefing (`BriefingWorkspace`): tarjeta de Estudio actualizada con tarjetas pendientes hoy, cuenta atrás del próximo examen y acceso en 1 clic a la sesión de repaso del día (`?tab=flashcards&autostart=1`)
+- [x] Persistencia en Supabase (`exams`, columna `image_occlusion` y bucket `flashcard-images` con RLS en `supabase/schema.sql`) + IndexedDB v5 (`lib/storage.ts`, `lib/storage-local.ts`, `lib/storage-supabase.ts`) + `npm run build` sin errores
+
 ## Transversal (continuo)
 - [ ] Sincronización offline-first (cola local → Supabase)
 - [ ] Búsqueda global (⌘K)

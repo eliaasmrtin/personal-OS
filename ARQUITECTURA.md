@@ -58,6 +58,7 @@ Personal OS/
 │       ├── ai/
 │       │   ├── briefing/route.ts # Debate y profundización editorial sobre noticias (Markdown + KaTeX + web)
 │       │   ├── study/route.ts    # Chat de estudio (streaming, apunte + PDF como contexto)
+│       │   ├── flashcards/route.ts # Generación automática de flashcards en sintaxis RemNote (apunte o PDF)
 │       │   ├── finance/route.ts  # Analista financiero (patrimonio + cartera + gastos + macro)
 │       │   ├── workspace/route.ts# Asistente Agenda/Correo, resumen bandeja, borradores y parseo eventos
 │       │   └── status/route.ts   # Estado de los 4 proveedores IA y último proveedor usado
@@ -80,16 +81,19 @@ Personal OS/
 │   ├── ui/                       # Primitivas: Modal, ModeHeader, AIMessageExtras…
 │   ├── markdown/                 # MarkdownRenderer (GFM + KaTeX)
 │   ├── briefing/                 # BriefingWorkspace, BriefingAIPanel, BriefingSettingsModal, SaveToStudyModal
-│   ├── study/                    # StudyWorkspace, SubjectSidebar, NoteEditor, PdfViewer, AIPanel…
+│   ├── study/                    # StudyWorkspace (Segmented Control), NoteEditor, PdfViewer, FlashcardsWorkspace, ReviewSession, AIFlashcardsModal, ImageOcclusionModal/View, ExamsWorkspace, ExamModal…
 │   ├── finance/                  # FinanceWorkspace, NetWorthHeader, MacroRadar, AssetExplorer…
 │   └── agenda/                   # AgendaWorkspace, CalendarSection, MailSection, EventModal, AgendaAIPanel
 └── lib/
     ├── access-gate.ts            # Token HMAC-SHA256, comparación en tiempo constante y validación de cookie
     ├── types.ts                  # Modelos de dominio (Briefing + Estudio + Economía + Agenda + AIStreamEvent)
     ├── storage.ts                # Interfaz Repository + selección Supabase/Local
-    ├── storage-local.ts          # Implementación IndexedDB (v3: estudio + economía + briefing)
+    ├── storage-local.ts          # Implementación IndexedDB (v5: estudio + flashcards/imágenes + exámenes + economía + briefing)
     ├── storage-supabase.ts       # Implementación Supabase (Postgres + Storage)
     ├── supabase-client.ts        # Cliente Supabase (solo si hay env vars)
+    ├── remnote-parser.ts         # Parser exacto de sintaxis RemNote (>>, <<, <>, ::, ;;, >>>, {{}}) con soporte LaTeX
+    ├── fsrs.ts                   # Motor FSRS-5 de repetición espaciada (curva de olvido, intervalos y estados)
+    ├── exam-scheduler.ts         # Planificador automático de exámenes (Clases y Centro PAU) sobre FSRS-5
     ├── briefing-catalog.ts       # Categorías, 15 feeds RSS abiertos y plantillas de apunte
     ├── briefing-prompts.ts       # Prompts de curación editorial y debate IA
     ├── briefing-rss.ts           # Cosecha RSS/Atom en paralelo y fallback determinista
@@ -201,10 +205,9 @@ erDiagram
   }
 ```
 
-- En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` con ruta
-  `<user_id>/<subject_id>/<pdf_id>.pdf`. Ver `supabase/schema.sql`.
-- En **local**: base IndexedDB `personal-os` (v3) con stores `subjects`, `notes`, `pdfs`, `pdf_blobs`,
-  `accounts`, `portfolio_positions`, `transactions`, `daily_briefings` y `briefing_preferences`.
+- En **Supabase**: tablas con Row Level Security (`user_id = auth.uid()`), bucket privado `pdfs` (`<user_id>/<subject_id>/<pdf_id>.pdf`) y bucket privado `flashcard-images` (`<user_id>/<subject_id>/<image_id>.<ext>`). Incluye tablas `flashcards` (con `image_occlusion jsonb`), `flashcard_reviews`, `study_stats` y `exams` (Fase 5A/5B). Ver `supabase/schema.sql`.
+- En **local**: base IndexedDB `personal-os` (v5) con stores `subjects`, `notes`, `pdfs`, `pdf_blobs`,
+  `accounts`, `portfolio_positions`, `transactions`, `daily_briefings`, `briefing_preferences`, `flashcards`, `flashcard_reviews`, `study_stats`, `flashcard_images` y `exams`.
 
 ### Interfaz del repositorio (`lib/storage.ts`)
 
@@ -217,6 +220,7 @@ interface Repository {
   deleteSubject(id: string): Promise<void>;          // borra en cascada apuntes y PDFs
 
   listNotes(subjectId: string): Promise<Note[]>;
+  listAllNotes(): Promise<Note[]>;
   getLatestNote(): Promise<Note | null>;
   createNote(subjectId: string, input?: Partial<NoteInput>): Promise<Note>;
   updateNote(id: string, patch: Partial<NoteInput>): Promise<Note>;
@@ -246,6 +250,21 @@ interface Repository {
   saveDailyBriefing(input: DailyBriefingInput): Promise<DailyBriefing>;
   getBriefingPreferences(): Promise<BriefingPreferences>;
   saveBriefingPreferences(input: BriefingPreferencesInput): Promise<BriefingPreferences>;
+
+  // Fase 5A & 5B · Flashcards, Oclusión de Imágenes y Exámenes
+  listFlashcards(subjectId?: string): Promise<Flashcard[]>;
+  createFlashcard(input: FlashcardInput): Promise<Flashcard>;
+  updateFlashcard(id: string, patch: FlashcardPatch): Promise<Flashcard>;
+  deleteFlashcard(id: string): Promise<void>;
+  syncNoteFlashcards(noteId: string, subjectId: string, parsed: ParsedFlashcard[]): Promise<SyncNoteFlashcardsResult>;
+  reviewFlashcard(id: string, rating: FlashcardRating): Promise<{ card: Flashcard; review: FlashcardReview; stats: StudyStats }>;
+  getStudyStats(): Promise<StudyStats>;
+  uploadFlashcardImage(subjectId: string, file: File | Blob): Promise<string>;
+  getFlashcardImageBlob(imageRef: string): Promise<Blob>;
+  listExams(): Promise<Exam[]>;
+  createExam(input: ExamInput): Promise<Exam>;
+  updateExam(id: string, patch: ExamPatch): Promise<Exam>;
+  deleteExam(id: string): Promise<void>;
 }
 ```
 
@@ -320,3 +339,5 @@ sequenceDiagram
 - **Economía (F2 — implementado)**: `lib/finance-quotes.ts` (tras interfaz `QuoteProvider` con caché de 30 s, búsqueda y gráficas multi-rango `1D`–`5A`), `/api/finance/quotes`, `/api/finance/search`, `/api/finance/chart`, `/api/ai/finance`, exportación CSV patrimonial completa y tablas `accounts`, `portfolio_positions` y `transactions`.
 - **Briefing (F3 — implementado)**: `/api/briefing/news` (cosecha paralela de RSS abiertos + curación IA con fallback automático y soporte `CRON_SECRET`), `/api/ai/briefing` (panel de profundización con web search, lectura de artículo y KaTeX), integración directa con Economía y Estudio, y tablas `daily_briefings` y `briefing_preferences`.
 - **Agenda y Correo (F4 — implementado)**: OAuth 2.0 Google con cookies `httpOnly` cifradas AES-256-GCM (`/api/google/*`), `lib/google-auth.ts`, `lib/google-api.ts`, Modo Demo elegante (`lib/google-demo.ts`), vistas Agenda/Semana/Mes, creación rápida y por texto natural IA, bandeja Gmail limpia con resumen ejecutivo 30 s y borradores IA (`/api/ai/workspace`), y tarjeta en tiempo real en Morning Briefing.
+- **Flashcards estilo RemNote + FSRS (F5A — implementado)**: Segmented Control en Modo Estudio (*Apuntes y PDFs* · *Flashcards* · *Exámenes y PAU*), parser matemático `lib/remnote-parser.ts` (`>>`, `<<`, `<>`, `::`, `;;`, `>>>`/`<<<`/`<->`/`:::`, `{{...}}`/`{{c1::...}}` con LaTeX), sincronización automática Apunte ↔ Flashcards conservando historial FSRS (`source_hash`), algoritmo FSRS-5 en `lib/fsrs.ts`, sesión de repaso en Modo Enfoque con atajos de teclado (`Espacio`/`Enter`, `1`–`4`), generador automático IA (`/api/ai/flashcards`) para apuntes y PDFs, y tablas `flashcards`, `flashcard_reviews` y `study_stats` en Supabase + IndexedDB v4.
+- **Oclusión de Imágenes + Gestor de Exámenes y PAU (F5B — implementado)**: Editor interactivo de Oclusión de Imágenes (`ImageOcclusionModal`, `ImageOcclusionView`) con subida/drag & drop/`Ctrl+V`, cajas numeradas redimensionables/agrupables, modos *"Ocultar todas y preguntar una"* / *"Ocultar solo objetivo"* y bucket privado `flashcard-images` (+ IndexedDB `flashcard_images`); Gestor de Exámenes (`ExamsWorkspace`, `ExamModal`) para **Clase** y **PAU** con sincronización opcional a Google Calendar (`/api/google/calendar`), planificador automático (`lib/exam-scheduler.ts`) con diagnóstico FSRS, meta diaria, cola priorizada de repaso, **Centro PAU** unificado con **Simulacro PAU Mixto**, y conexión en tiempo real con la tarjeta de Estudio en Morning Briefing.

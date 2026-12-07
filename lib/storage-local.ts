@@ -3,6 +3,8 @@
  * Stores: subjects · notes · pdfs · pdf_blobs · accounts · portfolio_positions · transactions · daily_briefings · briefing_preferences
  */
 import { DEFAULT_BRIEFING_PREFERENCES } from "./briefing-catalog";
+import { createInitialFSRS, scheduleFSRS } from "./fsrs";
+import type { ParsedFlashcard } from "./remnote-parser";
 import { assertPdf, type Repository } from "./storage";
 import type {
   Account,
@@ -11,20 +13,31 @@ import type {
   BriefingPreferencesInput,
   DailyBriefing,
   DailyBriefingInput,
+  Exam,
+  ExamInput,
+  ExamPatch,
+  Flashcard,
+  FlashcardInput,
+  FlashcardPatch,
+  FlashcardRating,
+  FlashcardReview,
   Note,
   NoteInput,
   PdfDocument,
   PortfolioPosition,
   PortfolioPositionInput,
+  StudyStats,
   Subject,
   SubjectInput,
+  SyncNoteFlashcardsResult,
   Transaction,
   TransactionInput,
 } from "./types";
-import { nowIso, uid } from "./utils";
+import { getLocalDateKey, nowIso, uid } from "./utils";
 
 const DB_NAME = "personal-os";
-const DB_VERSION = 3;
+const DB_VERSION = 5;
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 type StoreName =
   | "subjects"
@@ -35,7 +48,12 @@ type StoreName =
   | "portfolio_positions"
   | "transactions"
   | "daily_briefings"
-  | "briefing_preferences";
+  | "briefing_preferences"
+  | "flashcards"
+  | "flashcard_reviews"
+  | "study_stats"
+  | "flashcard_images"
+  | "exams";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -62,6 +80,26 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains("briefing_preferences")) {
         db.createObjectStore("briefing_preferences", { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains("flashcards")) {
+        const fcStore = db.createObjectStore("flashcards", { keyPath: "id" });
+        fcStore.createIndex("subjectId", "subjectId");
+        fcStore.createIndex("noteId", "noteId");
+      }
+      if (!db.objectStoreNames.contains("flashcard_reviews")) {
+        db.createObjectStore("flashcard_reviews", { keyPath: "id" }).createIndex(
+          "reviewedAt",
+          "reviewedAt",
+        );
+      }
+      if (!db.objectStoreNames.contains("study_stats")) {
+        db.createObjectStore("study_stats", { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains("flashcard_images")) {
+        db.createObjectStore("flashcard_images");
+      }
+      if (!db.objectStoreNames.contains("exams")) {
+        db.createObjectStore("exams", { keyPath: "id" }).createIndex("examDate", "examDate");
       }
     };
     req.onsuccess = () => {
@@ -151,15 +189,20 @@ export class LocalRepository implements Repository {
   }
 
   async deleteSubject(id: string): Promise<void> {
-    const [notes, pdfs] = await Promise.all([this.listNotes(id), this.listPdfs(id)]);
+    const [notes, pdfs, cards] = await Promise.all([
+      this.listNotes(id),
+      this.listPdfs(id),
+      this.getAllByIndex<Flashcard>("flashcards", "subjectId", id),
+    ]);
     const db = await this.db();
-    const tx = db.transaction(["subjects", "notes", "pdfs", "pdf_blobs"], "readwrite");
+    const tx = db.transaction(["subjects", "notes", "pdfs", "pdf_blobs", "flashcards"], "readwrite");
     tx.objectStore("subjects").delete(id);
     notes.forEach((n) => tx.objectStore("notes").delete(n.id));
     pdfs.forEach((p) => {
       tx.objectStore("pdfs").delete(p.id);
       tx.objectStore("pdf_blobs").delete(p.id);
     });
+    cards.forEach((c) => tx.objectStore("flashcards").delete(c.id));
     await txDone(tx);
   }
 
@@ -167,6 +210,11 @@ export class LocalRepository implements Repository {
 
   async listNotes(subjectId: string): Promise<Note[]> {
     const notes = await this.getAllByIndex<Note>("notes", "subjectId", subjectId);
+    return notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async listAllNotes(): Promise<Note[]> {
+    const notes = await this.getAll<Note>("notes");
     return notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
@@ -199,9 +247,11 @@ export class LocalRepository implements Repository {
   }
 
   async deleteNote(id: string): Promise<void> {
+    const cards = await this.getAllByIndex<Flashcard>("flashcards", "noteId", id);
     const db = await this.db();
-    const tx = db.transaction("notes", "readwrite");
+    const tx = db.transaction(["notes", "flashcards"], "readwrite");
     tx.objectStore("notes").delete(id);
+    cards.forEach((c) => tx.objectStore("flashcards").delete(c.id));
     await txDone(tx);
   }
 
@@ -444,5 +494,368 @@ export class LocalRepository implements Repository {
       customFeeds: record.customFeeds,
       updatedAt: record.updatedAt,
     };
+  }
+
+  // --- Fase 5A · Flashcards RemNote + FSRS -----------------------------------
+
+  async listFlashcards(subjectId?: string): Promise<Flashcard[]> {
+    const rows = subjectId
+      ? await this.getAllByIndex<Flashcard>("flashcards", "subjectId", subjectId)
+      : await this.getAll<Flashcard>("flashcards");
+    return rows
+      .filter((c) => !c.archived)
+      .sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async createFlashcard(input: FlashcardInput): Promise<Flashcard> {
+    const now = new Date();
+    const iso = now.toISOString();
+    const fsrs = createInitialFSRS(now);
+    const card: Flashcard = {
+      id: uid(),
+      subjectId: input.subjectId,
+      noteId: input.noteId ?? null,
+      sourceHash: input.sourceHash ?? null,
+      cardType: input.cardType ?? "manual",
+      front: input.front.trim(),
+      back: input.back.trim(),
+      parentContext: input.parentContext?.trim() ?? "",
+      tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
+      imageOcclusion: input.imageOcclusion ?? null,
+      archived: false,
+      ...fsrs,
+      createdAt: iso,
+      updatedAt: iso,
+    };
+    await this.put("flashcards", card);
+    return card;
+  }
+
+  async updateFlashcard(id: string, patch: FlashcardPatch): Promise<Flashcard> {
+    const current = await this.get<Flashcard>("flashcards", id);
+    if (!current) throw new Error("Flashcard no encontrada");
+    const next: Flashcard = {
+      ...current,
+      ...patch,
+      front: patch.front !== undefined ? patch.front.trim() : current.front,
+      back: patch.back !== undefined ? patch.back.trim() : current.back,
+      parentContext:
+        patch.parentContext !== undefined ? patch.parentContext.trim() : current.parentContext,
+      tags:
+        patch.tags !== undefined
+          ? patch.tags.map((t) => t.trim()).filter(Boolean)
+          : current.tags,
+      updatedAt: nowIso(),
+    };
+    await this.put("flashcards", next);
+    return next;
+  }
+
+  async deleteFlashcard(id: string): Promise<void> {
+    const db = await this.db();
+    const tx = db.transaction("flashcards", "readwrite");
+    tx.objectStore("flashcards").delete(id);
+    await txDone(tx);
+  }
+
+  async syncNoteFlashcards(
+    noteId: string,
+    subjectId: string,
+    parsed: ParsedFlashcard[],
+  ): Promise<SyncNoteFlashcardsResult> {
+    const existing = await this.getAllByIndex<Flashcard>("flashcards", "noteId", noteId);
+    const byHash = new Map<string, Flashcard>();
+    for (const card of existing) {
+      if (card.sourceHash) byHash.set(card.sourceHash, card);
+    }
+
+    const now = new Date();
+    const iso = now.toISOString();
+    const matchedIds = new Set<string>();
+    const toPut: Flashcard[] = [];
+    const toDelete: string[] = [];
+    const resultCards: Flashcard[] = [];
+
+    let created = 0;
+    let updated = 0;
+    let archived = 0;
+    let deleted = 0;
+
+    // 1. Emparejamiento exacto por sourceHash (y fallback por front idéntico si fue editado el contexto)
+    const unmatchedExisting = new Set(existing.map((c) => c.id));
+
+    for (const p of parsed) {
+      let match = byHash.get(p.sourceHash);
+      if (match && matchedIds.has(match.id)) {
+        match = undefined;
+      }
+      if (!match) {
+        match = existing.find(
+          (c) =>
+            unmatchedExisting.has(c.id) &&
+            c.cardType === p.cardType &&
+            c.front.trim().toLowerCase() === p.front.trim().toLowerCase(),
+        );
+      }
+
+      if (match) {
+        matchedIds.add(match.id);
+        unmatchedExisting.delete(match.id);
+        const changed =
+          match.front !== p.front ||
+          match.back !== p.back ||
+          match.parentContext !== p.parentContext ||
+          match.sourceHash !== p.sourceHash ||
+          match.subjectId !== subjectId ||
+          match.archived;
+        if (changed) {
+          const next: Flashcard = {
+            ...match,
+            subjectId,
+            sourceHash: p.sourceHash,
+            cardType: p.cardType,
+            front: p.front,
+            back: p.back,
+            parentContext: p.parentContext,
+            archived: false,
+            updatedAt: iso,
+          };
+          toPut.push(next);
+          resultCards.push(next);
+          updated += 1;
+        } else {
+          resultCards.push(match);
+        }
+      } else {
+        const fsrs = createInitialFSRS(now);
+        const card: Flashcard = {
+          id: uid(),
+          subjectId,
+          noteId,
+          sourceHash: p.sourceHash,
+          cardType: p.cardType,
+          front: p.front,
+          back: p.back,
+          parentContext: p.parentContext,
+          tags: [],
+          archived: false,
+          ...fsrs,
+          createdAt: iso,
+          updatedAt: iso,
+        };
+        toPut.push(card);
+        resultCards.push(card);
+        created += 1;
+      }
+    }
+
+    // 2. Tarjetas que ya no existen en el apunte: si tienen historial se archivan; si no, se borran
+    for (const old of existing) {
+      if (matchedIds.has(old.id)) continue;
+      if (old.reps > 0) {
+        if (!old.archived) {
+          toPut.push({ ...old, archived: true, updatedAt: iso });
+          archived += 1;
+        }
+      } else {
+        toDelete.push(old.id);
+        deleted += 1;
+      }
+    }
+
+    if (toPut.length > 0 || toDelete.length > 0) {
+      const db = await this.db();
+      const tx = db.transaction("flashcards", "readwrite");
+      const store = tx.objectStore("flashcards");
+      for (const c of toPut) store.put(c);
+      for (const id of toDelete) store.delete(id);
+      await txDone(tx);
+    }
+
+    return { created, updated, archived, deleted, cards: resultCards };
+  }
+
+  async reviewFlashcard(
+    id: string,
+    rating: FlashcardRating,
+  ): Promise<{ card: Flashcard; review: FlashcardReview; stats: StudyStats }> {
+    const current = await this.get<Flashcard>("flashcards", id);
+    if (!current) throw new Error("Flashcard no encontrada");
+
+    const now = new Date();
+    const iso = now.toISOString();
+    const scheduled = scheduleFSRS(current, rating, now);
+
+    const updatedCard: Flashcard = {
+      ...current,
+      ...scheduled.card,
+      updatedAt: iso,
+    };
+
+    const review: FlashcardReview = {
+      id: uid(),
+      flashcardId: current.id,
+      subjectId: current.subjectId,
+      rating,
+      prevState: current.state,
+      nextState: scheduled.card.state,
+      intervalDays: scheduled.intervalDays,
+      reviewedAt: iso,
+    };
+
+    const prevStats = await this.getRawStudyStats();
+    const today = getLocalDateKey(now);
+    const yesterdayDate = new Date(now);
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterday = getLocalDateKey(yesterdayDate);
+
+    let currentStreak = prevStats.currentStreak;
+    if (prevStats.lastStudyDate === today) {
+      currentStreak = Math.max(1, prevStats.currentStreak);
+    } else if (prevStats.lastStudyDate === yesterday) {
+      currentStreak = prevStats.currentStreak + 1;
+    } else {
+      currentStreak = 1;
+    }
+
+    const nextStats: StudyStats = {
+      currentStreak,
+      longestStreak: Math.max(prevStats.longestStreak, currentStreak),
+      lastStudyDate: today,
+      totalReviews: prevStats.totalReviews + 1,
+      todayReviews: prevStats.todayDate === today ? prevStats.todayReviews + 1 : 1,
+      todayDate: today,
+      updatedAt: iso,
+    };
+
+    const db = await this.db();
+    const tx = db.transaction(["flashcards", "flashcard_reviews", "study_stats"], "readwrite");
+    tx.objectStore("flashcards").put(updatedCard);
+    tx.objectStore("flashcard_reviews").put(review);
+    tx.objectStore("study_stats").put({ id: "default", ...nextStats });
+    await txDone(tx);
+
+    return { card: updatedCard, review, stats: nextStats };
+  }
+
+  private async getRawStudyStats(): Promise<StudyStats> {
+    const stored = await this.get<StudyStats & { id: string }>("study_stats", "default");
+    if (!stored) {
+      return {
+        currentStreak: 0,
+        longestStreak: 0,
+        lastStudyDate: null,
+        totalReviews: 0,
+        todayReviews: 0,
+        todayDate: null,
+        updatedAt: nowIso(),
+      };
+    }
+    return {
+      currentStreak: stored.currentStreak ?? 0,
+      longestStreak: stored.longestStreak ?? 0,
+      lastStudyDate: stored.lastStudyDate ?? null,
+      totalReviews: stored.totalReviews ?? 0,
+      todayReviews: stored.todayReviews ?? 0,
+      todayDate: stored.todayDate ?? null,
+      updatedAt: stored.updatedAt ?? nowIso(),
+    };
+  }
+
+  async getStudyStats(): Promise<StudyStats> {
+    const stats = await this.getRawStudyStats();
+    const today = getLocalDateKey();
+    const yesterdayDate = new Date();
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterday = getLocalDateKey(yesterdayDate);
+
+    const streakAlive =
+      stats.lastStudyDate === today || stats.lastStudyDate === yesterday;
+
+    return {
+      ...stats,
+      currentStreak: streakAlive ? stats.currentStreak : 0,
+      todayReviews: stats.todayDate === today ? stats.todayReviews : 0,
+    };
+  }
+
+  // --- Fase 5B · Imágenes de Oclusión y Exámenes (Clases y PAU) ---------------
+
+  async uploadFlashcardImage(_subjectId: string, file: File | Blob): Promise<string> {
+    if (file.size > MAX_IMAGE_BYTES) {
+      throw new Error("La imagen supera el límite de 15 MB.");
+    }
+    const id = uid();
+    const mime = file.type && file.type.startsWith("image/") ? file.type : "image/png";
+    const blob = new Blob([await file.arrayBuffer()], { type: mime });
+    const db = await this.db();
+    const tx = db.transaction("flashcard_images", "readwrite");
+    tx.objectStore("flashcard_images").put(blob, id);
+    await txDone(tx);
+    return `local-img:${id}`;
+  }
+
+  async getFlashcardImageBlob(imageRef: string): Promise<Blob> {
+    if (imageRef.startsWith("data:")) {
+      const res = await fetch(imageRef);
+      return res.blob();
+    }
+    const key = imageRef.startsWith("local-img:") ? imageRef.slice("local-img:".length) : imageRef;
+    const blob = await this.get<Blob>("flashcard_images", key);
+    if (!blob) throw new Error("No se encontró la imagen de la flashcard en local.");
+    return blob;
+  }
+
+  async listExams(): Promise<Exam[]> {
+    const all = await this.getAll<Exam>("exams");
+    return all.sort((a, b) => a.examDate.localeCompare(b.examDate) || a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async createExam(input: ExamInput): Promise<Exam> {
+    const now = nowIso();
+    const exam: Exam = {
+      id: uid(),
+      title: input.title.trim() || "Examen",
+      modality: input.modality,
+      examDate: input.examDate,
+      examTime: input.examTime?.trim() || null,
+      subjectIds: [...new Set(input.subjectIds)],
+      noteIds: [...new Set(input.noteIds ?? [])],
+      tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
+      calendarEventId: input.calendarEventId ?? null,
+      notes: input.notes?.trim() ?? "",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.put("exams", exam);
+    return exam;
+  }
+
+  async updateExam(id: string, patch: ExamPatch): Promise<Exam> {
+    const current = await this.get<Exam>("exams", id);
+    if (!current) throw new Error("Examen no encontrado");
+    const next: Exam = {
+      ...current,
+      ...patch,
+      title: patch.title !== undefined ? patch.title.trim() || current.title : current.title,
+      examTime: patch.examTime !== undefined ? patch.examTime?.trim() || null : current.examTime,
+      subjectIds: patch.subjectIds !== undefined ? [...new Set(patch.subjectIds)] : current.subjectIds,
+      noteIds: patch.noteIds !== undefined ? [...new Set(patch.noteIds)] : current.noteIds,
+      tags:
+        patch.tags !== undefined
+          ? patch.tags.map((t) => t.trim()).filter(Boolean)
+          : current.tags,
+      notes: patch.notes !== undefined ? patch.notes.trim() : current.notes,
+      updatedAt: nowIso(),
+    };
+    await this.put("exams", next);
+    return next;
+  }
+
+  async deleteExam(id: string): Promise<void> {
+    const db = await this.db();
+    const tx = db.transaction("exams", "readwrite");
+    tx.objectStore("exams").delete(id);
+    await txDone(tx);
   }
 }

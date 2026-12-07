@@ -1,0 +1,667 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Flame,
+  ImagePlus,
+  Layers,
+  Pencil,
+  Play,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { Modal } from "@/components/ui/Modal";
+import { isCardDue } from "@/lib/fsrs";
+import { flashcardTypeLabel } from "@/lib/remnote-parser";
+import type { Repository } from "@/lib/storage";
+import type {
+  Flashcard,
+  FlashcardInput,
+  FlashcardPatch,
+  FlashcardRating,
+  StudyStats,
+  Subject,
+} from "@/lib/types";
+import { cn, formatRelative } from "@/lib/utils";
+import { FlashcardContent } from "./FlashcardContent";
+import { FlashcardModal } from "./FlashcardModal";
+import { ImageOcclusionModal } from "./ImageOcclusionModal";
+import { ImageOcclusionView } from "./ImageOcclusionView";
+import { ReviewSession } from "./ReviewSession";
+import { SubjectIcon } from "./subject-catalog";
+
+interface FlashcardsWorkspaceProps {
+  repo: Repository;
+  subjects: Subject[];
+  activeSubjectId: string | null;
+  flashcards: Flashcard[];
+  stats: StudyStats;
+  autoStartDue?: boolean;
+  onAutoStartConsumed?: () => void;
+  onCreateFlashcard: (input: FlashcardInput) => Promise<void>;
+  onCreateManyFlashcards: (inputs: FlashcardInput[]) => Promise<void>;
+  onUpdateFlashcard: (id: string, patch: FlashcardPatch) => Promise<Flashcard>;
+  onDeleteFlashcard: (id: string) => Promise<void>;
+  onRateFlashcard: (
+    id: string,
+    rating: FlashcardRating,
+  ) => Promise<{ card: Flashcard; stats: StudyStats }>;
+  onOpenNote: (subjectId: string, noteId: string) => void;
+  onReviewModeChange: (active: boolean) => void;
+}
+
+type StateFilter = "all" | "due" | "new" | "learning" | "review";
+
+export function FlashcardsWorkspace({
+  repo,
+  subjects,
+  activeSubjectId,
+  flashcards,
+  stats,
+  autoStartDue = false,
+  onAutoStartConsumed,
+  onCreateFlashcard,
+  onCreateManyFlashcards,
+  onUpdateFlashcard,
+  onDeleteFlashcard,
+  onRateFlashcard,
+  onOpenNote,
+  onReviewModeChange,
+}: FlashcardsWorkspaceProps) {
+  const [reviewQueue, setReviewQueue] = useState<{
+    cards: Flashcard[];
+    title: string;
+  } | null>(null);
+
+  const [subjectFilter, setSubjectFilter] = useState<string>("all");
+  const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+  const [search, setSearch] = useState("");
+  const [modalState, setModalState] = useState<{ open: boolean; editing: Flashcard | null }>({
+    open: false,
+    editing: null,
+  });
+  const [occlusionOpen, setOcclusionOpen] = useState(false);
+  const [deletingCard, setDeletingCard] = useState<Flashcard | null>(null);
+  const autoStartedRef = useRef(false);
+
+  const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
+
+  const summary = useMemo(() => {
+    const now = new Date();
+    let due = 0;
+    let fresh = 0;
+    let learned = 0;
+    for (const c of flashcards) {
+      if (isCardDue(c, now)) due += 1;
+      if (c.state === "new") fresh += 1;
+      if (c.state === "review") learned += 1;
+    }
+    return { total: flashcards.length, due, fresh, learned };
+  }, [flashcards]);
+
+  const deckStats = useMemo(() => {
+    const now = new Date();
+    return subjects.map((subject) => {
+      const cards = flashcards.filter((c) => c.subjectId === subject.id);
+      const dueCards = cards.filter((c) => isCardDue(c, now));
+      const newCount = cards.filter((c) => c.state === "new").length;
+      const learnedCount = cards.filter((c) => c.state === "review").length;
+      return {
+        subject,
+        total: cards.length,
+        due: dueCards.length,
+        newCount,
+        learnedCount,
+        dueCards,
+      };
+    });
+  }, [subjects, flashcards]);
+
+  const filteredCards = useMemo(() => {
+    const now = new Date();
+    const q = search.trim().toLowerCase();
+    return flashcards.filter((c) => {
+      if (subjectFilter !== "all" && c.subjectId !== subjectFilter) return false;
+      if (stateFilter === "due" && !isCardDue(c, now)) return false;
+      if (stateFilter === "new" && c.state !== "new") return false;
+      if (
+        stateFilter === "learning" &&
+        c.state !== "learning" &&
+        c.state !== "relearning"
+      ) {
+        return false;
+      }
+      if (stateFilter === "review" && c.state !== "review") return false;
+      if (q) {
+        const hay = `${c.front} ${c.back} ${c.parentContext} ${c.tags.join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [flashcards, subjectFilter, stateFilter, search]);
+
+  function startReview(cards: Flashcard[], title: string) {
+    if (cards.length === 0) return;
+    // Priorizar tarjetas en aprendizaje/repaso vencidas antes que nuevas
+    const sorted = [...cards].sort((a, b) => {
+      const aIsNew = a.state === "new" ? 1 : 0;
+      const bIsNew = b.state === "new" ? 1 : 0;
+      if (aIsNew !== bIsNew) return aIsNew - bIsNew;
+      return a.dueAt.localeCompare(b.dueAt);
+    });
+    setReviewQueue({ cards: sorted, title });
+    onReviewModeChange(true);
+  }
+
+  function exitReview() {
+    setReviewQueue(null);
+    onReviewModeChange(false);
+  }
+
+  useEffect(() => {
+    if (!autoStartDue || autoStartedRef.current) return;
+    const due = flashcards.filter((c) => isCardDue(c));
+    autoStartedRef.current = true;
+    onAutoStartConsumed?.();
+    if (due.length > 0) {
+      const sorted = [...due].sort((a, b) => {
+        const aIsNew = a.state === "new" ? 1 : 0;
+        const bIsNew = b.state === "new" ? 1 : 0;
+        if (aIsNew !== bIsNew) return aIsNew - bIsNew;
+        return a.dueAt.localeCompare(b.dueAt);
+      });
+      setReviewQueue({ cards: sorted, title: "Todo pendiente hoy" });
+      onReviewModeChange(true);
+    }
+  }, [autoStartDue, flashcards, onAutoStartConsumed, onReviewModeChange]);
+
+  // Pantalla de repaso en Modo Enfoque total
+  if (reviewQueue) {
+    return (
+      <ReviewSession
+        repo={repo}
+        initialQueue={reviewQueue.cards}
+        subjects={subjects}
+        deckTitle={reviewQueue.title}
+        stats={stats}
+        onRate={onRateFlashcard}
+        onUpdateCard={onUpdateFlashcard}
+        onOpenNote={(subjId, noteId) => {
+          exitReview();
+          onOpenNote(subjId, noteId);
+        }}
+        onExit={exitReview}
+      />
+    );
+  }
+
+  const allDueCards = flashcards.filter((c) => isCardDue(c));
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto bg-base">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-7 animate-fade-in">
+        {/* Cabecera + CTA principal */}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-label">
+              Repetición Espaciada
+            </h1>
+            <p className="text-[13px] text-label-2 mt-0.5">
+              Sincronizado con tus apuntes en sintaxis RemNote · Algoritmo FSRS-5
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setOcclusionOpen(true)}
+              disabled={subjects.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-surface hover:bg-elevated border border-white/[0.09] disabled:opacity-40 px-3.5 py-2 text-[13px] font-medium text-label transition-colors"
+            >
+              <ImagePlus className="w-4 h-4 text-sys-purple" />
+              <span>Tarjeta de imagen</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setModalState({ open: true, editing: null })}
+              disabled={subjects.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-surface hover:bg-elevated border border-white/[0.09] disabled:opacity-40 px-3.5 py-2 text-[13px] font-medium text-label transition-colors"
+            >
+              <Plus className="w-4 h-4 text-accent" />
+              <span>Nueva flashcard</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={allDueCards.length === 0}
+              onClick={() => startReview(allDueCards, "Todo pendiente hoy")}
+              className="inline-flex items-center gap-2 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 px-4 py-2 text-[13px] font-semibold text-white shadow-lg shadow-accent/20 transition-colors"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>
+                {allDueCards.length > 0
+                  ? `Estudiar todo pendiente (${allDueCards.length})`
+                  : "Al día por hoy"}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Tarjetas de métricas */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-2xl bg-surface border border-white/[0.07] p-4">
+            <div className="flex items-center justify-between text-[12px] text-label-2">
+              <span>Pendientes hoy</span>
+              <Clock className="w-4 h-4 text-accent" />
+            </div>
+            <div className="text-2xl font-semibold text-label mt-1.5 tabular-nums">
+              {summary.due}
+            </div>
+            <div className="text-[11.5px] text-label-3 mt-0.5">
+              de {summary.total} tarjetas totales
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-surface border border-white/[0.07] p-4">
+            <div className="flex items-center justify-between text-[12px] text-label-2">
+              <span>Nuevas</span>
+              <Sparkles className="w-4 h-4 text-sys-teal" />
+            </div>
+            <div className="text-2xl font-semibold text-label mt-1.5 tabular-nums">
+              {summary.fresh}
+            </div>
+            <div className="text-[11.5px] text-label-3 mt-0.5">sin primer repaso</div>
+          </div>
+
+          <div className="rounded-2xl bg-surface border border-white/[0.07] p-4">
+            <div className="flex items-center justify-between text-[12px] text-label-2">
+              <span>Aprendidas</span>
+              <CheckCircle2 className="w-4 h-4 text-sys-green" />
+            </div>
+            <div className="text-2xl font-semibold text-label mt-1.5 tabular-nums">
+              {summary.learned}
+            </div>
+            <div className="text-[11.5px] text-label-3 mt-0.5">en memoria a largo plazo</div>
+          </div>
+
+          <div className="rounded-2xl bg-surface border border-white/[0.07] p-4">
+            <div className="flex items-center justify-between text-[12px] text-label-2">
+              <span>Racha</span>
+              <Flame className="w-4 h-4 text-sys-orange" />
+            </div>
+            <div className="text-2xl font-semibold text-label mt-1.5 tabular-nums">
+              {stats.currentStreak}{" "}
+              <span className="text-[13px] font-normal text-label-2">
+                {stats.currentStreak === 1 ? "día" : "días"}
+              </span>
+            </div>
+            <div className="text-[11.5px] text-label-3 mt-0.5">
+              {stats.todayReviews} repasos hoy · récord {stats.longestStreak} d
+            </div>
+          </div>
+        </div>
+
+        {/* Mazos por asignatura */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[14px] font-semibold text-label">Mazos por asignatura</h2>
+            <span className="text-[12px] text-label-3">
+              Elige un mazo para repasar solo esa asignatura
+            </span>
+          </div>
+
+          {deckStats.length === 0 ? (
+            <div className="rounded-2xl bg-surface border border-white/[0.07] p-6 text-center text-[13px] text-label-2">
+              Crea una asignatura en <strong>Apuntes y PDFs</strong> para empezar a organizar tus
+              mazos.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {deckStats.map(({ subject, total, due, newCount, learnedCount, dueCards }) => (
+                <div
+                  key={subject.id}
+                  className="rounded-2xl bg-surface border border-white/[0.07] hover:border-white/[0.13] p-4 flex flex-col justify-between gap-4 transition-colors"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: `${subject.color}22`,
+                          color: subject.color,
+                        }}
+                      >
+                        <SubjectIcon icon={subject.icon} className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-semibold text-label truncate">
+                          {subject.name}
+                        </div>
+                        <div className="text-[11.5px] text-label-3">
+                          {total} {total === 1 ? "tarjeta" : "tarjetas"} · {learnedCount} aprendidas
+                        </div>
+                      </div>
+                    </div>
+
+                    {due > 0 ? (
+                      <span className="rounded-full bg-accent/15 border border-accent/30 px-2.5 py-0.5 text-[11.5px] font-semibold text-accent tabular-nums shrink-0">
+                        {due} hoy
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-sys-green/12 px-2.5 py-0.5 text-[11px] font-medium text-sys-green shrink-0">
+                        Al día
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.06]">
+                    <span className="text-[11.5px] text-label-3">
+                      {newCount} nuevas
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSubjectFilter(subject.id)}
+                        className="rounded-lg px-2.5 py-1 text-[12px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
+                      >
+                        Explorar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={due === 0}
+                        onClick={() => startReview(dueCards, subject.name)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-elevated-2 border border-white/[0.09] disabled:opacity-35 px-2.5 py-1 text-[12px] font-medium text-label transition-colors"
+                      >
+                        <Play className="w-3 h-3 fill-current text-accent" />
+                        <span>Repasar</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Explorador de Flashcards */}
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-[14px] font-semibold text-label">
+              Explorador de tarjetas ({filteredCards.length})
+            </h2>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Buscador */}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-label-3 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Buscar pregunta, fórmula o etiqueta…"
+                  className="w-56 sm:w-64 rounded-xl bg-surface border border-white/[0.08] pl-8 pr-3 py-1.5 text-[12.5px] text-label placeholder:text-label-3 focus:outline-none focus:border-accent/60"
+                />
+              </div>
+
+              {/* Filtro por asignatura */}
+              <select
+                value={subjectFilter}
+                onChange={(e) => setSubjectFilter(e.target.value)}
+                className="rounded-xl bg-surface border border-white/[0.08] px-3 py-1.5 text-[12.5px] text-label focus:outline-none focus:border-accent/60"
+              >
+                <option value="all" className="bg-elevated">
+                  Todas las asignaturas
+                </option>
+                {subjects.map((s) => (
+                  <option key={s.id} value={s.id} className="bg-elevated">
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+
+              {/* Filtro por estado */}
+              <div className="inline-flex items-center rounded-xl bg-surface p-0.5 border border-white/[0.07]">
+                {(
+                  [
+                    { id: "all", label: "Todas" },
+                    { id: "due", label: "Pendientes" },
+                    { id: "new", label: "Nuevas" },
+                    { id: "review", label: "Aprendidas" },
+                  ] as const
+                ).map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setStateFilter(id)}
+                    className={cn(
+                      "rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                      stateFilter === id
+                        ? "bg-elevated-2 text-label"
+                        : "text-label-2 hover:text-label",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {filteredCards.length === 0 ? (
+            <div className="rounded-2xl bg-surface border border-white/[0.07] p-10 text-center space-y-3">
+              <div className="w-11 h-11 rounded-2xl bg-elevated border border-white/[0.08] flex items-center justify-center text-accent mx-auto">
+                <Layers className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 max-w-md mx-auto">
+                <div className="text-[14.5px] font-semibold text-label">
+                  {flashcards.length === 0
+                    ? "Todavía no tienes flashcards"
+                    : "Ninguna tarjeta coincide con este filtro"}
+                </div>
+                <p className="text-[13px] text-label-2">
+                  {flashcards.length === 0
+                    ? "Escribe con sintaxis RemNote (>>, <>, ::, ;;, >>>, {{hueco}}) en tus apuntes o genera tarjetas con IA."
+                    : "Prueba a cambiar la búsqueda o el filtro de asignatura."}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredCards.map((card) => {
+                const subj = subjectMap.get(card.subjectId);
+                const due = isCardDue(card);
+                return (
+                  <div
+                    key={card.id}
+                    className="rounded-2xl bg-surface border border-white/[0.07] hover:border-white/[0.12] p-4 transition-colors space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        {subj && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
+                            style={{
+                              backgroundColor: `${subj.color}20`,
+                              color: subj.color,
+                            }}
+                          >
+                            <SubjectIcon icon={subj.icon} className="w-3 h-3" />
+                            <span>{subj.name}</span>
+                          </span>
+                        )}
+                        <span className="text-[11px] text-label-3">
+                          {flashcardTypeLabel(card.cardType)}
+                        </span>
+                        {card.parentContext && (
+                          <span className="text-[11px] text-label-3 truncate max-w-xs">
+                            · {card.parentContext}
+                          </span>
+                        )}
+                        {card.tags.map((t) => (
+                          <span
+                            key={t}
+                            className="rounded bg-white/[0.05] px-1.5 py-0.5 text-[10.5px] text-label-2"
+                          >
+                            #{t}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={cn(
+                            "rounded-md px-2 py-0.5 text-[11px] font-medium",
+                            due
+                              ? "bg-accent/15 text-accent"
+                              : "bg-white/[0.05] text-label-3",
+                          )}
+                        >
+                          {due ? "Pendiente" : `Próximo ${formatRelative(card.dueAt)}`}
+                        </span>
+
+                        {card.noteId && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenNote(card.subjectId, card.noteId!)}
+                            title="Ir al apunte original"
+                            className="p-1.5 rounded-lg text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setModalState({ open: true, editing: card })}
+                          title="Editar flashcard"
+                          className="p-1.5 rounded-lg text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingCard(card)}
+                          title="Eliminar flashcard"
+                          className="p-1.5 rounded-lg text-label-3 hover:text-sys-red hover:bg-sys-red/10 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {card.imageOcclusion ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                        <ImageOcclusionView
+                          repo={repo}
+                          data={card.imageOcclusion}
+                          revealed={false}
+                          compact
+                        />
+                        <div className="rounded-xl bg-canvas/70 border border-white/[0.05] px-3.5 py-2.5 space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-label-3">
+                            Oclusión · Grupo #{card.imageOcclusion.targetGroup}
+                          </div>
+                          <div className="text-[13px] text-label">{card.front}</div>
+                          <div className="text-[11.5px] text-label-3">
+                            {card.imageOcclusion.boxes.length}{" "}
+                            {card.imageOcclusion.boxes.length === 1 ? "caja" : "cajas"} ·{" "}
+                            {card.imageOcclusion.mode === "hide_all_guess_one"
+                              ? "Ocultar todas, preguntar una"
+                              : "Ocultar solo objetivo"}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="rounded-xl bg-canvas/70 border border-white/[0.05] px-3.5 py-2.5">
+                          <div className="text-[10px] uppercase tracking-wider text-label-3 mb-1">
+                            Anverso
+                          </div>
+                          <FlashcardContent content={card.front} compact />
+                        </div>
+                        <div className="rounded-xl bg-canvas/70 border border-white/[0.05] px-3.5 py-2.5">
+                          <div className="text-[10px] uppercase tracking-wider text-label-3 mb-1">
+                            Reverso
+                          </div>
+                          <FlashcardContent content={card.back} compact />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Modal crear/editar flashcard manual */}
+      <FlashcardModal
+        open={modalState.open}
+        subjects={subjects}
+        defaultSubjectId={
+          subjectFilter !== "all" ? subjectFilter : activeSubjectId ?? subjects[0]?.id ?? null
+        }
+        editing={modalState.editing}
+        onClose={() => setModalState({ open: false, editing: null })}
+        onCreate={onCreateFlashcard}
+        onUpdate={async (id, patch) => {
+          await onUpdateFlashcard(id, patch);
+        }}
+      />
+
+      {/* Modal crear flashcards por Oclusión de Imagen */}
+      <ImageOcclusionModal
+        open={occlusionOpen}
+        repo={repo}
+        subjects={subjects}
+        defaultSubjectId={
+          subjectFilter !== "all" ? subjectFilter : activeSubjectId ?? subjects[0]?.id ?? null
+        }
+        onClose={() => setOcclusionOpen(false)}
+        onCreateCards={onCreateManyFlashcards}
+      />
+
+      {/* Confirmación de borrado */}
+      <Modal
+        open={deletingCard !== null}
+        onClose={() => setDeletingCard(null)}
+        title="Eliminar flashcard"
+        subtitle="Esta acción no se puede deshacer."
+        maxWidthClass="max-w-sm"
+      >
+        <div className="space-y-4">
+          <p className="text-[13px] text-label-2">
+            ¿Seguro que quieres eliminar esta tarjeta de tu mazo?
+          </p>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDeletingCard(null)}
+              className="rounded-xl px-3.5 py-2 text-[13px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06]"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!deletingCard) return;
+                const id = deletingCard.id;
+                setDeletingCard(null);
+                await onDeleteFlashcard(id);
+              }}
+              className="rounded-xl bg-sys-red hover:bg-sys-red/90 px-4 py-2 text-[13px] font-medium text-white"
+            >
+              Eliminar
+            </button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}

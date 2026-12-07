@@ -1,20 +1,85 @@
 "use client";
 
-import { useEffect, useImperativeHandle, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
+  BookOpenCheck,
   Check,
   Columns2,
   Download,
   Eye,
+  Layers,
   LoaderCircle,
   Maximize2,
   Minimize2,
   PenLine,
+  Wand2,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
+import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import type { Note } from "@/lib/types";
 import { cn, countWords, downloadText, slugify } from "@/lib/utils";
 import { EditorToolbar, type SnippetInsertion } from "./EditorToolbar";
+
+const REMNOTE_GUIDE_ITEMS: {
+  label: string;
+  token: string;
+  example: string;
+  snippet: SnippetInsertion;
+}[] = [
+  {
+    label: "Básica adelante",
+    token: ">>",
+    example: "Pregunta >> Respuesta",
+    snippet: { before: "", after: " >> Respuesta", placeholder: "Pregunta", block: true },
+  },
+  {
+    label: "Inversa",
+    token: "<<",
+    example: "Respuesta << Pregunta",
+    snippet: { before: "", after: " << Pregunta", placeholder: "Respuesta", block: true },
+  },
+  {
+    label: "Bidireccional",
+    token: "<>",
+    example: "Concepto <> Definición",
+    snippet: { before: "", after: " <> Definición", placeholder: "Concepto", block: true },
+  },
+  {
+    label: "Concepto (negrita)",
+    token: "::",
+    example: "Entropía :: Medida del desorden",
+    snippet: { before: "", after: " :: Definición", placeholder: "Concepto", block: true },
+  },
+  {
+    label: "Descriptor (con padre)",
+    token: ";;",
+    example: "Función ;; Producir ATP",
+    snippet: { before: "- ", after: " ;; Valor", placeholder: "Descriptor", block: true },
+  },
+  {
+    label: "Multi-línea",
+    token: ">>>",
+    example: "Teorema >>> \\n  - Paso 1",
+    snippet: {
+      before: "",
+      after: " >>>\n  - Punto 1\n  - Punto 2",
+      placeholder: "Teorema o pasos",
+      block: true,
+    },
+  },
+  {
+    label: "Cloze / Hueco",
+    token: "{{}}",
+    example: "La integral de {{$e^x$}} es {{$e^x + C$}}",
+    snippet: { before: "{{", after: "}}", placeholder: "texto o $fórmula$" },
+  },
+  {
+    label: "Cloze agrupado",
+    token: "{{c1::}}",
+    example: "{{c1::F}} = {{c2::m \\cdot a}}",
+    snippet: { before: "{{c1::", after: "}}", placeholder: "hueco" },
+  },
+];
 
 export type EditorViewMode = "write" | "split" | "read";
 
@@ -30,6 +95,8 @@ interface NoteEditorProps {
   onToggleFocus: () => void;
   onSave: (noteId: string, patch: { title: string; content: string }) => Promise<void>;
   onSelectionChange: (selection: string) => void;
+  onOpenFlashcards?: () => void;
+  onGenerateAiFlashcards?: () => void;
 }
 
 export function NoteEditor({
@@ -39,6 +106,8 @@ export function NoteEditor({
   onToggleFocus,
   onSave,
   onSelectionChange,
+  onOpenFlashcards,
+  onGenerateAiFlashcards,
 }: NoteEditorProps) {
   const [title, setTitle] = useState(note.title);
   const [content, setContent] = useState(note.content);
@@ -46,10 +115,28 @@ export function NoteEditor({
     typeof window !== "undefined" && window.innerWidth < 768 ? "write" : "split",
   );
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving">("saved");
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const guideRef = useRef<HTMLDivElement>(null);
   const latestRef = useRef({ id: note.id, title: note.title, content: note.content, dirty: false });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!guideOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (guideRef.current && !guideRef.current.contains(e.target as Node)) {
+        setGuideOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [guideOpen]);
+
+  const detectedFlashcards = useMemo(
+    () => parseRemNoteMarkdown(content, note.id),
+    [content, note.id],
+  );
 
   // Flush al desmontar (al cambiar de apunte con key={note.id} o salir de la página)
   useEffect(() => {
@@ -184,7 +271,7 @@ export function NoteEditor({
 
         <div className="flex items-center gap-2 flex-wrap">
           {/* Indicador discreto de autoguardado */}
-          <span className="hidden sm:inline-flex items-center gap-1.5 text-[11.5px] text-label-3 mr-1">
+          <span className="hidden xl:inline-flex items-center gap-1.5 text-[11.5px] text-label-3 mr-1">
             {saveState === "saving" ? (
               <>
                 <LoaderCircle className="w-3 h-3 animate-spin text-accent" />
@@ -201,6 +288,93 @@ export function NoteEditor({
             <span className="text-label-4">·</span>
             <span>{words} pal.</span>
           </span>
+
+          {/* Indicador discreto de flashcards RemNote detectadas */}
+          <button
+            type="button"
+            onClick={onOpenFlashcards}
+            title="Ver flashcards sincronizadas de este apunte"
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-medium border transition-colors",
+              detectedFlashcards.length > 0
+                ? "bg-accent/12 border-accent/30 text-accent hover:bg-accent/20"
+                : "bg-surface border-white/[0.07] text-label-3 hover:text-label-2",
+            )}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span className="tabular-nums">
+              {detectedFlashcards.length}{" "}
+              <span className="hidden sm:inline">
+                {detectedFlashcards.length === 1 ? "flashcard" : "flashcards"}
+              </span>
+            </span>
+          </button>
+
+          {/* Guía de sintaxis RemNote (inserción en 1 clic) */}
+          <div className="relative" ref={guideRef}>
+            <button
+              type="button"
+              onClick={() => setGuideOpen((v) => !v)}
+              title="Guía de sintaxis RemNote (insertar en 1 clic)"
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-medium border transition-colors",
+                guideOpen
+                  ? "bg-elevated-2 border-white/[0.16] text-label"
+                  : "bg-surface border-white/[0.07] text-label-2 hover:text-label hover:bg-white/[0.06]",
+              )}
+            >
+              <BookOpenCheck className="w-3.5 h-3.5 text-label-3" />
+              <span className="hidden lg:inline">Sintaxis RemNote</span>
+            </button>
+
+            {guideOpen && (
+              <div className="fixed sm:absolute right-4 sm:right-0 mt-2 z-40 w-80 rounded-xl bg-elevated border border-white/[0.1] shadow-2xl shadow-black/75 p-2.5 animate-scale-in">
+                <div className="px-2 py-1 flex items-center justify-between">
+                  <span className="text-[11.5px] font-semibold text-label">
+                    Guía sintaxis RemNote
+                  </span>
+                  <span className="text-[10.5px] text-label-3">Clic para insertar</span>
+                </div>
+                <div className="mt-1 space-y-0.5 max-h-80 overflow-y-auto">
+                  {REMNOTE_GUIDE_ITEMS.map((item) => (
+                    <button
+                      key={item.token}
+                      type="button"
+                      onClick={() => {
+                        if (view === "read") setView("split");
+                        setTimeout(() => handleInsert(item.snippet), 0);
+                        setGuideOpen(false);
+                      }}
+                      className="w-full flex flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/[0.06] transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-medium text-label">{item.label}</span>
+                        <code className="text-[11px] font-mono text-accent bg-accent/12 px-1.5 py-0.5 rounded">
+                          {item.token}
+                        </code>
+                      </div>
+                      <span className="text-[11px] font-mono text-label-3 truncate">
+                        {item.example}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Botón Generar flashcards con IA */}
+          {onGenerateAiFlashcards && (
+            <button
+              type="button"
+              onClick={onGenerateAiFlashcards}
+              title="Generar flashcards RemNote con IA a partir de este apunte"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-surface hover:bg-elevated border border-white/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-label-2 hover:text-label transition-colors"
+            >
+              <Wand2 className="w-3.5 h-3.5 text-accent" />
+              <span className="hidden xl:inline">IA Flashcards</span>
+            </button>
+          )}
 
           {/* Selector de los 3 modos de vista */}
           <div

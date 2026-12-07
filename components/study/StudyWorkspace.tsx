@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Cloud,
+  FileCheck2,
   HardDrive,
+  Layers,
   LoaderCircle,
   PanelLeft,
   PanelRight,
@@ -13,18 +15,48 @@ import {
 } from "lucide-react";
 import { useFocusMode } from "@/components/shell/FocusContext";
 import { Modal } from "@/components/ui/Modal";
+import { isCardDue } from "@/lib/fsrs";
+import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import { ensureSeed } from "@/lib/seed";
 import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
 import { LocalRepository } from "@/lib/storage-local";
 import { getSupabase } from "@/lib/supabase-client";
-import type { ClientAIAction, Note, PdfDocument, Subject, SubjectInput } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import type {
+  ClientAIAction,
+  Exam,
+  ExamInput,
+  ExamPatch,
+  Flashcard,
+  FlashcardInput,
+  FlashcardPatch,
+  FlashcardRating,
+  Note,
+  PdfDocument,
+  StudyStats,
+  StudySubTab,
+  Subject,
+  SubjectInput,
+} from "@/lib/types";
+import { cn, nowIso } from "@/lib/utils";
+import { AIFlashcardsModal } from "./AIFlashcardsModal";
 import { AIPanel, type ExecutedActionResult } from "./AIPanel";
+import { ExamsWorkspace } from "./ExamsWorkspace";
+import { FlashcardsWorkspace } from "./FlashcardsWorkspace";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
 import { PdfViewer } from "./PdfViewer";
 import { SubjectIcon } from "./subject-catalog";
 import { SubjectModal } from "./SubjectModal";
 import { SubjectSidebar } from "./SubjectSidebar";
+
+const EMPTY_STUDY_STATS: StudyStats = {
+  currentStreak: 0,
+  longestStreak: 0,
+  lastStudyDate: null,
+  totalReviews: 0,
+  todayReviews: 0,
+  todayDate: null,
+  updatedAt: nowIso(),
+};
 
 type ConfirmTarget =
   | { kind: "subject"; item: Subject }
@@ -51,6 +83,17 @@ export function StudyWorkspace() {
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [mobileDrawer, setMobileDrawer] = useState<"none" | "left" | "right">("none");
+
+  // Fase 5A & 5B · Pestaña activa + Flashcards FSRS + Exámenes
+  const [subTab, setSubTab] = useState<StudySubTab>("notes");
+  const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
+  const [studyStats, setStudyStats] = useState<StudyStats>(EMPTY_STUDY_STATS);
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [allNotes, setAllNotes] = useState<Note[]>([]);
+  const [autoStartFlashcards, setAutoStartFlashcards] = useState(false);
+  const [aiFlashcardsTarget, setAiFlashcardsTarget] = useState<
+    { kind: "note"; note: Note } | { kind: "pdf"; pdf: PdfDocument } | null
+  >(null);
 
   // Modales y estado auxiliar
   const [subjectModal, setSubjectModal] = useState<{ open: boolean; editing: Subject | null }>({
@@ -94,11 +137,32 @@ export function StudyWorkspace() {
       setBannerError(null);
       try {
         await ensureSeed(activeRepo);
-        const list = await activeRepo.listSubjects();
+        const [list, allCards, statsData, examList, noteListAll] = await Promise.all([
+          activeRepo.listSubjects(),
+          activeRepo.listFlashcards().catch(() => [] as Flashcard[]),
+          activeRepo.getStudyStats().catch(() => EMPTY_STUDY_STATS),
+          activeRepo.listExams().catch(() => [] as Exam[]),
+          activeRepo.listAllNotes().catch(() => [] as Note[]),
+        ]);
         setSubjects(list);
+        setFlashcards(allCards);
+        setStudyStats(statsData);
+        setExams(examList);
+        setAllNotes(noteListAll);
+
+        const params =
+          typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+        const requestedTab = params?.get("tab");
+        const requestedAutoStart = params?.get("autostart") === "1";
+        if (requestedTab === "flashcards" || requestedTab === "exams") {
+          setSubTab(requestedTab);
+        }
+        if (requestedAutoStart) {
+          setSubTab("flashcards");
+          setAutoStartFlashcards(true);
+        }
+
         if (list.length > 0) {
-          const params =
-            typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
           const requestedSubject = params?.get("subject");
           const requestedNote = params?.get("note");
           const targetSubject =
@@ -216,6 +280,8 @@ export function StudyWorkspace() {
       await repo.deleteSubject(target.item.id);
       const remaining = subjects.filter((s) => s.id !== target.item.id);
       setSubjects(remaining);
+      setFlashcards((prev) => prev.filter((c) => c.subjectId !== target.item.id));
+      setAllNotes((prev) => prev.filter((n) => n.subjectId !== target.item.id));
       if (activeSubjectId === target.item.id) {
         const nextId = remaining[0]?.id ?? null;
         setActiveSubjectId(nextId);
@@ -235,6 +301,8 @@ export function StudyWorkspace() {
       await repo.deleteNote(target.item.id);
       const remaining = notes.filter((n) => n.id !== target.item.id);
       setNotes(remaining);
+      setAllNotes((prev) => prev.filter((n) => n.id !== target.item.id));
+      setFlashcards((prev) => prev.filter((c) => c.noteId !== target.item.id));
       if (activeNoteId === target.item.id) {
         setActiveNoteId(remaining[0]?.id ?? null);
       }
@@ -258,16 +326,145 @@ export function StudyWorkspace() {
       content: "# Nuevo apunte\n\n",
     });
     setNotes((prev) => [created, ...prev]);
+    setAllNotes((prev) => [created, ...prev]);
     setActiveNoteId(created.id);
     setActivePdfId(null);
     setMobileDrawer("none");
   }
+
+  const refreshFlashcards = useCallback(async (activeRepo: Repository) => {
+    try {
+      const all = await activeRepo.listFlashcards();
+      setFlashcards(all);
+    } catch {
+      // Silencioso para no interrumpir la escritura
+    }
+  }, []);
 
   const handleSaveNote = useCallback(
     async (noteId: string, patch: { title: string; content: string }) => {
       if (!repo) return;
       const updated = await repo.updateNote(noteId, patch);
       setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      setAllNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      // Sincronización automática Apunte ↔ Flashcards RemNote (conservando historial FSRS)
+      try {
+        const parsed = parseRemNoteMarkdown(updated.content, updated.id);
+        await repo.syncNoteFlashcards(updated.id, updated.subjectId, parsed);
+        await refreshFlashcards(repo);
+      } catch {
+        // No bloquear el autoguardado si la tabla aún no fue migrada en Supabase
+      }
+    },
+    [repo, refreshFlashcards],
+  );
+
+  // --- Handlers de Flashcards (Fase 5A) --------------------------------------
+
+  const handleCreateFlashcard = useCallback(
+    async (input: FlashcardInput) => {
+      if (!repo) return;
+      const created = await repo.createFlashcard(input);
+      setFlashcards((prev) => [...prev, created]);
+    },
+    [repo],
+  );
+
+  const handleCreateManyFlashcards = useCallback(
+    async (inputs: FlashcardInput[]) => {
+      if (!repo || inputs.length === 0) return;
+      const created: Flashcard[] = [];
+      for (const item of inputs) {
+        created.push(await repo.createFlashcard(item));
+      }
+      setFlashcards((prev) => [...prev, ...created]);
+    },
+    [repo],
+  );
+
+  const handleUpdateFlashcard = useCallback(
+    async (id: string, patch: FlashcardPatch): Promise<Flashcard> => {
+      if (!repo) throw new Error("Repositorio no disponible.");
+      const updated = await repo.updateFlashcard(id, patch);
+      setFlashcards((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      return updated;
+    },
+    [repo],
+  );
+
+  const handleDeleteFlashcard = useCallback(
+    async (id: string) => {
+      if (!repo) return;
+      await repo.deleteFlashcard(id);
+      setFlashcards((prev) => prev.filter((c) => c.id !== id));
+    },
+    [repo],
+  );
+
+  const handleRateFlashcard = useCallback(
+    async (id: string, rating: FlashcardRating) => {
+      if (!repo) throw new Error("Repositorio no disponible.");
+      const res = await repo.reviewFlashcard(id, rating);
+      setFlashcards((prev) => prev.map((c) => (c.id === res.card.id ? res.card : c)));
+      setStudyStats(res.stats);
+      return { card: res.card, stats: res.stats };
+    },
+    [repo],
+  );
+
+  const handleOpenNoteFromFlashcard = useCallback(
+    async (subjectId: string, noteId: string) => {
+      if (!repo) return;
+      setSubTab("notes");
+      setActivePdfId(null);
+      if (subjectId !== activeSubjectId) {
+        setActiveSubjectId(subjectId);
+        await loadSubjectData(repo, subjectId, noteId);
+      } else {
+        setActiveNoteId(noteId);
+      }
+    },
+    [repo, activeSubjectId, loadSubjectData],
+  );
+
+  const dueFlashcardsCount = useMemo(
+    () => flashcards.filter((c) => isCardDue(c)).length,
+    [flashcards],
+  );
+
+  // --- Handlers de Exámenes (Fase 5B) ----------------------------------------
+
+  const handleCreateExam = useCallback(
+    async (input: ExamInput): Promise<Exam> => {
+      if (!repo) throw new Error("Repositorio no disponible.");
+      const created = await repo.createExam(input);
+      setExams((prev) =>
+        [...prev, created].sort((a, b) => a.examDate.localeCompare(b.examDate)),
+      );
+      return created;
+    },
+    [repo],
+  );
+
+  const handleUpdateExam = useCallback(
+    async (id: string, patch: ExamPatch): Promise<Exam> => {
+      if (!repo) throw new Error("Repositorio no disponible.");
+      const updated = await repo.updateExam(id, patch);
+      setExams((prev) =>
+        prev
+          .map((e) => (e.id === updated.id ? updated : e))
+          .sort((a, b) => a.examDate.localeCompare(b.examDate)),
+      );
+      return updated;
+    },
+    [repo],
+  );
+
+  const handleDeleteExam = useCallback(
+    async (id: string): Promise<void> => {
+      if (!repo) return;
+      await repo.deleteExam(id);
+      setExams((prev) => prev.filter((e) => e.id !== id));
     },
     [repo],
   );
@@ -591,28 +788,32 @@ export function StudyWorkspace() {
     <div className="flex flex-col h-full min-h-0 bg-base">
       {/* Barra superior compacta del Modo Estudio (oculta en Modo Enfoque) */}
       {!focusMode && (
-        <div className="h-11 shrink-0 flex items-center justify-between gap-2 px-3 border-b border-white/[0.06] bg-canvas/80">
+        <div className="min-h-11 shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-white/[0.06] bg-canvas/80">
           <div className="flex items-center gap-2 min-w-0">
-            {/* Botón drawer móvil / toggle panel izquierdo escritorio */}
-            <button
-              type="button"
-              onClick={() => setLeftOpen((v) => !v)}
-              title={leftOpen ? "Ocultar asignaturas" : "Mostrar asignaturas"}
-              className="hidden md:inline-flex items-center justify-center rounded-lg p-1.5 text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
-            >
-              <PanelLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileDrawer("left")}
-              className="md:hidden inline-flex items-center gap-1.5 rounded-lg bg-surface border border-white/[0.07] px-2.5 py-1 text-[12px] font-medium text-label"
-            >
-              <PanelLeft className="w-3.5 h-3.5 text-accent" />
-              <span>Asignaturas</span>
-            </button>
+            {subTab === "notes" && (
+              <>
+                {/* Botón drawer móvil / toggle panel izquierdo escritorio */}
+                <button
+                  type="button"
+                  onClick={() => setLeftOpen((v) => !v)}
+                  title={leftOpen ? "Ocultar asignaturas" : "Mostrar asignaturas"}
+                  className="hidden md:inline-flex items-center justify-center rounded-lg p-1.5 text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
+                >
+                  <PanelLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileDrawer("left")}
+                  className="md:hidden inline-flex items-center gap-1.5 rounded-lg bg-surface border border-white/[0.07] px-2.5 py-1 text-[12px] font-medium text-label"
+                >
+                  <PanelLeft className="w-3.5 h-3.5 text-accent" />
+                  <span>Asignaturas</span>
+                </button>
+              </>
+            )}
 
             {activeSubject && (
-              <div className="flex items-center gap-2 min-w-0 pl-1">
+              <div className="hidden sm:flex items-center gap-2 min-w-0 pl-1">
                 <span
                   className="w-5 h-5 rounded-md flex items-center justify-center shrink-0"
                   style={{
@@ -622,11 +823,57 @@ export function StudyWorkspace() {
                 >
                   <SubjectIcon icon={activeSubject.icon} className="w-3 h-3" />
                 </span>
-                <span className="text-[13px] font-medium text-label truncate">
+                <span className="text-[13px] font-medium text-label truncate max-w-[160px]">
                   {activeSubject.name}
                 </span>
               </div>
             )}
+          </div>
+
+          {/* Segmented Control estilo Apple (3 sub-modos de Estudio) */}
+          <div
+            role="tablist"
+            aria-label="Secciones de Modo Estudio"
+            className="inline-flex items-center rounded-xl bg-surface p-0.5 border border-white/[0.08] overflow-x-auto no-scrollbar max-w-full"
+          >
+            {(
+              [
+                { id: "notes", label: "Apuntes y PDFs", shortLabel: "Apuntes", Icon: StickyNote },
+                { id: "flashcards", label: "Flashcards", shortLabel: "Flashcards", Icon: Layers },
+                { id: "exams", label: "Exámenes y PAU", shortLabel: "PAU", Icon: FileCheck2 },
+              ] as const
+            ).map(({ id, label, shortLabel, Icon }) => {
+              const active = subTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSubTab(id)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1 text-[12px] font-medium transition-all shrink-0",
+                    active
+                      ? "bg-elevated-2 text-label shadow-sm"
+                      : "text-label-2 hover:text-label",
+                  )}
+                >
+                  <Icon className={cn("w-3.5 h-3.5", active ? "text-accent" : "text-label-3")} />
+                  <span className="hidden sm:inline">{label}</span>
+                  <span className="sm:hidden">{shortLabel}</span>
+                  {id === "flashcards" && dueFlashcardsCount > 0 && (
+                    <span
+                      className={cn(
+                        "rounded-full px-1.5 py-0.2 text-[10.5px] font-semibold tabular-nums",
+                        active ? "bg-accent text-white" : "bg-accent/20 text-accent",
+                      )}
+                    >
+                      {dueFlashcardsCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex items-center gap-2">
@@ -636,138 +883,204 @@ export function StudyWorkspace() {
               </span>
             )}
 
-            <button
-              type="button"
-              onClick={() => setRightOpen((v) => !v)}
-              className={cn(
-                "hidden md:inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium border transition-colors",
-                rightOpen
-                  ? "bg-white/[0.08] border-white/[0.12] text-label"
-                  : "bg-surface border-white/[0.07] text-label-2 hover:text-label",
-              )}
-            >
-              <PanelRight className="w-3.5 h-3.5 text-label-2" />
-              <span>Consulta</span>
-            </button>
+            {subTab === "notes" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setRightOpen((v) => !v)}
+                  className={cn(
+                    "hidden md:inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium border transition-colors",
+                    rightOpen
+                      ? "bg-white/[0.08] border-white/[0.12] text-label"
+                      : "bg-surface border-white/[0.07] text-label-2 hover:text-label",
+                  )}
+                >
+                  <PanelRight className="w-3.5 h-3.5 text-label-2" />
+                  <span>Consulta</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setMobileDrawer("right")}
-              className="md:hidden inline-flex items-center gap-1.5 rounded-lg bg-surface border border-white/[0.07] px-2.5 py-1 text-[12px] font-medium text-label"
-            >
-              <PanelRight className="w-3.5 h-3.5 text-label-2" />
-              <span>Consulta</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileDrawer("right")}
+                  className="md:hidden inline-flex items-center gap-1.5 rounded-lg bg-surface border border-white/[0.07] px-2.5 py-1 text-[12px] font-medium text-label"
+                >
+                  <PanelRight className="w-3.5 h-3.5 text-label-2" />
+                  <span>Consulta</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
 
-      {/* Espacio de trabajo de 3 columnas */}
-      <div className="flex-1 min-h-0 flex relative overflow-hidden">
-        {/* Panel izquierdo (escritorio) */}
-        {!focusMode && leftOpen && (
-          <aside className="hidden md:block w-64 shrink-0 border-r border-white/[0.07] h-full min-h-0">
-            {sidebarNode}
-          </aside>
-        )}
+      {/* Contenido según la pestaña del Segmented Control */}
+      {subTab === "flashcards" ? (
+        <FlashcardsWorkspace
+          repo={repo}
+          subjects={subjects}
+          activeSubjectId={activeSubjectId}
+          flashcards={flashcards}
+          stats={studyStats}
+          autoStartDue={autoStartFlashcards}
+          onAutoStartConsumed={() => setAutoStartFlashcards(false)}
+          onCreateFlashcard={handleCreateFlashcard}
+          onCreateManyFlashcards={handleCreateManyFlashcards}
+          onUpdateFlashcard={handleUpdateFlashcard}
+          onDeleteFlashcard={handleDeleteFlashcard}
+          onRateFlashcard={handleRateFlashcard}
+          onOpenNote={(subjId, noteId) => void handleOpenNoteFromFlashcard(subjId, noteId)}
+          onReviewModeChange={(active) => setFocusMode(active)}
+        />
+      ) : subTab === "exams" ? (
+        <ExamsWorkspace
+          repo={repo}
+          subjects={subjects}
+          activeSubjectId={activeSubjectId}
+          allNotes={allNotes}
+          flashcards={flashcards}
+          exams={exams}
+          stats={studyStats}
+          onCreateExam={handleCreateExam}
+          onUpdateExam={handleUpdateExam}
+          onDeleteExam={handleDeleteExam}
+          onRateFlashcard={handleRateFlashcard}
+          onUpdateFlashcard={handleUpdateFlashcard}
+          onOpenNote={(subjId, noteId) => void handleOpenNoteFromFlashcard(subjId, noteId)}
+          onReviewModeChange={(active) => setFocusMode(active)}
+        />
+      ) : (
+        /* Espacio de trabajo de 3 columnas (Apuntes y PDFs) */
+        <div className="flex-1 min-h-0 flex relative overflow-hidden">
+          {/* Panel izquierdo (escritorio) */}
+          {!focusMode && leftOpen && (
+            <aside className="hidden md:block w-64 shrink-0 border-r border-white/[0.07] h-full min-h-0">
+              {sidebarNode}
+            </aside>
+          )}
 
-        {/* Lienzo central: PDF o Editor de Apuntes */}
-        <section className="flex-1 min-w-0 h-full min-h-0 flex flex-col">
-          {activePdf ? (
-            <PdfViewer
-              repo={repo}
-              pdf={activePdf}
-              onClose={() => setActivePdfId(null)}
-              onAskAi={handleAskAiAboutPdf}
-            />
-          ) : activeNote ? (
-            <NoteEditor
-              key={activeNote.id}
-              ref={editorRef}
-              note={activeNote}
-              focusMode={focusMode}
-              onToggleFocus={() => setFocusMode(!focusMode)}
-              onSave={handleSaveNote}
-              onSelectionChange={setSelection}
-            />
-          ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-surface border border-white/[0.08] flex items-center justify-center text-accent">
-                <StickyNote className="w-5 h-5" />
-              </div>
-              <div className="space-y-1 max-w-sm">
-                <h2 className="text-[15.5px] font-semibold text-label">
-                  {activeSubject ? `Sin apuntes en ${activeSubject.name}` : "Crea tu primera asignatura"}
-                </h2>
-                <p className="text-[13px] text-label-2">
-                  {activeSubject
-                    ? "Crea un apunte en Markdown + LaTeX o sube un PDF desde la barra izquierda."
-                    : "Organiza tus asignaturas, apuntes con fórmulas LaTeX y PDFs en un mismo lugar."}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  activeSubject
-                    ? void handleCreateNote()
-                    : setSubjectModal({ open: true, editing: null })
+          {/* Lienzo central: PDF o Editor de Apuntes */}
+          <section className="flex-1 min-w-0 h-full min-h-0 flex flex-col">
+            {activePdf ? (
+              <PdfViewer
+                repo={repo}
+                pdf={activePdf}
+                onClose={() => setActivePdfId(null)}
+                onAskAi={handleAskAiAboutPdf}
+                onGenerateFlashcards={(pdf) => setAiFlashcardsTarget({ kind: "pdf", pdf })}
+              />
+            ) : activeNote ? (
+              <NoteEditor
+                key={activeNote.id}
+                ref={editorRef}
+                note={activeNote}
+                focusMode={focusMode}
+                onToggleFocus={() => setFocusMode(!focusMode)}
+                onSave={handleSaveNote}
+                onSelectionChange={setSelection}
+                onOpenFlashcards={() => setSubTab("flashcards")}
+                onGenerateAiFlashcards={() =>
+                  setAiFlashcardsTarget({ kind: "note", note: activeNote })
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2 text-[13px] font-medium text-white transition-colors"
-              >
-                <Plus className="w-4 h-4" />
-                <span>{activeSubject ? "Crear apunte" : "Nueva asignatura"}</span>
-              </button>
+              />
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-surface border border-white/[0.08] flex items-center justify-center text-accent">
+                  <StickyNote className="w-5 h-5" />
+                </div>
+                <div className="space-y-1 max-w-sm">
+                  <h2 className="text-[15.5px] font-semibold text-label">
+                    {activeSubject
+                      ? `Sin apuntes en ${activeSubject.name}`
+                      : "Crea tu primera asignatura"}
+                  </h2>
+                  <p className="text-[13px] text-label-2">
+                    {activeSubject
+                      ? "Crea un apunte en Markdown + LaTeX o sube un PDF desde la barra izquierda."
+                      : "Organiza tus asignaturas, apuntes con fórmulas LaTeX y PDFs en un mismo lugar."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    activeSubject
+                      ? void handleCreateNote()
+                      : setSubjectModal({ open: true, editing: null })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2 text-[13px] font-medium text-white transition-colors"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{activeSubject ? "Crear apunte" : "Nueva asignatura"}</span>
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Panel derecho IA (escritorio) */}
+          {!focusMode && rightOpen && (
+            <aside className="hidden md:block w-84 lg:w-[360px] shrink-0 border-l border-white/[0.07] h-full min-h-0">
+              {aiPanelNode}
+            </aside>
+          )}
+
+          {/* Drawers móviles */}
+          {!focusMode && mobileDrawer !== "none" && (
+            <div className="md:hidden fixed inset-0 z-50 flex">
+              {mobileDrawer === "left" && (
+                <>
+                  <div className="w-[84%] max-w-xs h-full bg-canvas border-r border-white/[0.1] shadow-2xl relative flex flex-col">
+                    <div className="flex items-center justify-between px-3 py-2 border-b border-white/[0.06]">
+                      <span className="text-[13px] font-semibold text-label">Estudio</span>
+                      <button
+                        type="button"
+                        onClick={() => setMobileDrawer("none")}
+                        className="p-1.5 rounded-lg text-label-2 hover:text-label"
+                        aria-label="Cerrar panel"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="flex-1 min-h-0">{sidebarNode}</div>
+                  </div>
+                  <div
+                    className="flex-1 bg-black/60 backdrop-blur-sm"
+                    onClick={() => setMobileDrawer("none")}
+                  />
+                </>
+              )}
+
+              {mobileDrawer === "right" && (
+                <>
+                  <div
+                    className="flex-1 bg-black/60 backdrop-blur-sm"
+                    onClick={() => setMobileDrawer("none")}
+                  />
+                  <div className="w-[90%] max-w-sm h-full bg-canvas border-l border-white/[0.1] shadow-2xl">
+                    {aiPanelNode}
+                  </div>
+                </>
+              )}
             </div>
           )}
-        </section>
+        </div>
+      )}
 
-        {/* Panel derecho IA (escritorio) */}
-        {!focusMode && rightOpen && (
-          <aside className="hidden md:block w-84 lg:w-[360px] shrink-0 border-l border-white/[0.07] h-full min-h-0">
-            {aiPanelNode}
-          </aside>
-        )}
-
-        {/* Drawers móviles */}
-        {!focusMode && mobileDrawer !== "none" && (
-          <div className="md:hidden fixed inset-0 z-50 flex">
-            {mobileDrawer === "left" && (
-              <>
-                <div className="w-[84%] max-w-xs h-full bg-canvas border-r border-white/[0.1] shadow-2xl relative flex flex-col">
-                  <div className="flex items-center justify-between px-3 py-2 border-b border-white/[0.06]">
-                    <span className="text-[13px] font-semibold text-label">Estudio</span>
-                    <button
-                      type="button"
-                      onClick={() => setMobileDrawer("none")}
-                      className="p-1.5 rounded-lg text-label-2 hover:text-label"
-                      aria-label="Cerrar panel"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <div className="flex-1 min-h-0">{sidebarNode}</div>
-                </div>
-                <div
-                  className="flex-1 bg-black/60 backdrop-blur-sm"
-                  onClick={() => setMobileDrawer("none")}
-                />
-              </>
-            )}
-
-            {mobileDrawer === "right" && (
-              <>
-                <div
-                  className="flex-1 bg-black/60 backdrop-blur-sm"
-                  onClick={() => setMobileDrawer("none")}
-                />
-                <div className="w-[90%] max-w-sm h-full bg-canvas border-l border-white/[0.1] shadow-2xl">
-                  {aiPanelNode}
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Modal generador de flashcards RemNote con IA (desde Apunte o PDF) */}
+      <AIFlashcardsModal
+        open={aiFlashcardsTarget !== null}
+        repo={repo}
+        subject={activeSubject}
+        note={aiFlashcardsTarget?.kind === "note" ? aiFlashcardsTarget.note : null}
+        pdf={aiFlashcardsTarget?.kind === "pdf" ? aiFlashcardsTarget.pdf : null}
+        onClose={() => setAiFlashcardsTarget(null)}
+        onInsertIntoNote={
+          aiFlashcardsTarget?.kind === "note"
+            ? (md) => {
+                editorRef.current?.appendMarkdown(md);
+              }
+            : undefined
+        }
+        onSaveToDeck={handleCreateManyFlashcards}
+      />
 
       {/* Modal crear / editar asignatura */}
       <SubjectModal
