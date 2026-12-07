@@ -38,7 +38,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="es" className="dark h-full">
-      <body className="h-dvh overflow-hidden bg-base text-label antialiased">
+      <body className="h-full w-full overflow-hidden bg-base text-label antialiased">
         <AppShell>{children}</AppShell>
         <SwRegister />
       </body>

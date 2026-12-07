@@ -34,7 +34,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-md animate-fade-in"
+      className="fixed inset-0 z-50 flex items-center justify-center pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] px-3 sm:px-4 bg-black/65 backdrop-blur-md animate-fade-in"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -42,12 +42,12 @@ export function Modal({
     >
       <div
         className={cn(
-          "w-full rounded-xl bg-elevated border border-white/[0.09] shadow-2xl shadow-black/75 overflow-hidden animate-scale-in",
+          "w-full max-h-full flex flex-col rounded-xl bg-elevated border border-white/[0.09] shadow-2xl shadow-black/75 overflow-hidden animate-scale-in",
           maxWidthClass,
         )}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-3 border-b border-white/[0.06]">
+        <div className="shrink-0 flex items-start justify-between gap-4 px-5 pt-5 pb-3 border-b border-white/[0.06]">
           <div>
             <h2 className="text-[16px] font-semibold tracking-tight text-label">{title}</h2>
             {subtitle && <p className="mt-0.5 text-[13px] text-label-2">{subtitle}</p>}
@@ -61,7 +61,7 @@ export function Modal({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-5">{children}</div>
+        <div className="p-5 overflow-y-auto min-h-0">{children}</div>
       </div>
     </div>
   );

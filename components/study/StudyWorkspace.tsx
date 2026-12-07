@@ -950,7 +950,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
     <div className="flex flex-col h-full min-h-0 bg-base">
       {/* Barra superior compacta del Modo Estudio (oculta en Modo Enfoque) */}
       {!focusMode && (
-        <div className="min-h-11 shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-white/[0.06] bg-canvas/80">
+        <div className="min-h-11 shrink-0 flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 border-b border-white/[0.06] bg-canvas/80">
           <div className="flex items-center gap-2 min-w-0">
             {subTab === "notes" && (
               <>
@@ -1233,7 +1233,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
             <div className="md:hidden fixed inset-0 z-50 flex">
               {mobileDrawer === "left" && (
                 <>
-                  <div className="w-[84%] max-w-xs h-full bg-canvas border-r border-white/[0.1] shadow-2xl relative flex flex-col">
+                  <div className="w-[84%] max-w-xs h-full bg-canvas border-r border-white/[0.1] shadow-2xl relative flex flex-col pt-safe pb-safe">
                     <div className="flex items-center justify-between px-3 py-2 border-b border-white/[0.06]">
                       <span className="text-[13px] font-semibold text-label">Estudio</span>
                       <button
@@ -1260,7 +1260,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
                     className="flex-1 bg-black/60 backdrop-blur-sm"
                     onClick={() => setMobileDrawer("none")}
                   />
-                  <div className="w-[90%] max-w-sm h-full bg-canvas border-l border-white/[0.1] shadow-2xl">
+                  <div className="w-[90%] max-w-sm h-full bg-canvas border-l border-white/[0.1] shadow-2xl pt-safe pb-safe overflow-hidden flex flex-col">
                     {aiPanelNode}
                   </div>
                 </>

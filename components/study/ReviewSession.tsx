@@ -589,7 +589,7 @@ export function ReviewSession({
               <button
                 type="button"
                 onClick={() => setRevealed(true)}
-                className="w-full rounded-2xl bg-accent hover:bg-accent-hover px-6 py-3.5 text-[14.5px] font-semibold text-white shadow-lg shadow-accent/20 transition-all flex items-center justify-center gap-2.5"
+                className="w-full rounded-2xl bg-accent hover:bg-accent-hover px-6 py-4 sm:py-3.5 text-[14.5px] font-semibold text-white shadow-lg shadow-accent/20 transition-all flex items-center justify-center gap-2.5"
               >
                 <span>Mostrar respuesta</span>
                 <kbd className="hidden sm:inline-flex items-center rounded-md bg-white/15 px-2 py-0.5 text-[11px] font-mono font-normal text-white/90">
@@ -608,7 +608,7 @@ export function ReviewSession({
                         disabled={submitting}
                         onClick={() => void handleRate(rating)}
                         className={cn(
-                          "rounded-2xl border px-3 py-3 text-center transition-all disabled:opacity-50 flex flex-col items-center justify-center gap-0.5",
+                          "rounded-2xl border px-3 py-3.5 sm:py-3 text-center transition-all disabled:opacity-50 flex flex-col items-center justify-center gap-0.5",
                           cls,
                         )}
                       >

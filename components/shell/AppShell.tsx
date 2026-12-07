@@ -51,7 +51,11 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const collapsed = useSyncExternalStore(subscribeCollapsed, getCollapsedSnapshot, () => false);
 
   if (pathname === "/login" || pathname.startsWith("/login/")) {
-    return <div className="flex h-dvh w-full bg-base text-label">{children}</div>;
+    return (
+      <div className="fixed inset-0 flex w-full overflow-hidden bg-base text-label pt-safe pb-safe px-safe">
+        {children}
+      </div>
+    );
   }
 
   function toggleCollapsed() {
@@ -67,12 +71,12 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-base text-label">
+    <div className="fixed inset-0 flex flex-col md:flex-row w-full overflow-hidden bg-base text-label">
       {/* Barra lateral izquierda (escritorio) */}
       {!focusMode && (
         <aside
           className={cn(
-            "hidden md:flex flex-col shrink-0 bg-canvas border-r border-white/[0.08] transition-[width] duration-200 ease-out select-none",
+            "hidden md:flex flex-col shrink-0 bg-canvas border-r border-white/[0.08] transition-[width] duration-200 ease-out select-none pt-safe pb-safe",
             collapsed ? "w-[60px]" : "w-56",
           )}
         >
@@ -149,8 +153,8 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       {/* Contenido principal */}
       <main
         className={cn(
-          "flex-1 min-w-0 h-dvh overflow-hidden flex flex-col",
-          !focusMode && "pb-tabbar md:pb-0",
+          "flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col bg-base pt-safe md:pt-0 px-safe md:px-0",
+          focusMode && "pb-safe md:pb-0",
         )}
       >
         {children}
@@ -160,7 +164,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       {!focusMode && (
         <nav
           aria-label="Navegación móvil"
-          className="md:hidden fixed inset-x-0 bottom-0 z-40 glass border-t border-white/[0.08] pb-safe"
+          className="md:hidden shrink-0 z-40 glass border-t border-white/[0.08] pb-safe px-safe"
         >
           <div className="grid grid-cols-6 h-14">
             {NAV_ITEMS.map(({ href, short, Icon }) => {
