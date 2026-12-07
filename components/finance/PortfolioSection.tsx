@@ -1,13 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, LoaderCircle, Pencil, Plus, Trash2 } from "lucide-react";
 import {
-  Cell,
-  Line,
-  LineChart,
-  Pie,
-  PieChart,
+  Area,
+  AreaChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -35,20 +32,25 @@ interface PortfolioSectionProps {
   onDelete: (pos: PortfolioPosition) => void;
 }
 
-type PortfolioChartMode = "distribution" | "evolution";
+const PORTFOLIO_RANGES: ChartRange[] = ["1D", "1S", "1M", "3M", "6M", "1A", "5A"];
 
-const EVOLUTION_RANGES: ChartRange[] = ["1M", "3M", "6M", "1A", "5A"];
+interface PortfolioCurvePoint {
+  bucketKey: string;
+  label: string;
+  valueEur: number;
+  pct: number;
+}
 
-const PORTFOLIO_PALETTE = [
-  "#0A84FF",
-  "#BF5AF2",
-  "#FFD60A",
-  "#30D158",
-  "#64D2FF",
-  "#FF9F0A",
-  "#FF453A",
-  "#AC8E68",
-] as const;
+function getBucketKey(timestamp: number, range: ChartRange): string {
+  const ms = timestamp < 1e12 ? timestamp * 1000 : timestamp;
+  if (range === "1D") {
+    return String(Math.floor(ms / (5 * 60 * 1000))).padStart(12, "0");
+  }
+  if (range === "1S") {
+    return String(Math.floor(ms / (60 * 60 * 1000))).padStart(12, "0");
+  }
+  return new Date(ms).toISOString().slice(0, 10);
+}
 
 export function PortfolioSection({
   positions,
@@ -59,36 +61,29 @@ export function PortfolioSection({
   onEdit,
   onDelete,
 }: PortfolioSectionProps) {
+  const gradId = useId();
   const [chartCollapsed, toggleChartCollapsed] = useChartCollapsed("portfolio");
-  const [chartMode, setChartMode] = useState<PortfolioChartMode>("distribution");
-  const [evoRange, setEvoRange] = useState<ChartRange>("6M");
-  const [evoState, setEvoState] = useState<{
+  const [range, setRange] = useState<ChartRange>("6M");
+  const [chartState, setChartState] = useState<{
     key: string;
     seriesByTicker: Record<string, AssetDetail>;
   } | null>(null);
 
-  const enriched = useMemo(() => {
-    const usedColors = new Set<string>();
-    return positions.map((pos, idx) => {
-      const q = quotes[pos.ticker];
-      const unitPriceEur = q?.priceEur ?? pos.avgBuyPriceEur;
-      const currentValue = pos.shares * unitPriceEur;
-      const costBasis = pos.shares * pos.avgBuyPriceEur;
-      const pnl = currentValue - costBasis;
-      const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
-      const dayPct = q?.changePercent ?? 0;
+  const enriched = useMemo(
+    () =>
+      positions.map((pos) => {
+        const q = quotes[pos.ticker];
+        const unitPriceEur = q?.priceEur ?? pos.avgBuyPriceEur;
+        const currentValue = pos.shares * unitPriceEur;
+        const costBasis = pos.shares * pos.avgBuyPriceEur;
+        const pnl = currentValue - costBasis;
+        const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
+        const dayPct = q?.changePercent ?? 0;
 
-      const preferredColor = ASSET_CATEGORY_MAP[pos.category].color;
-      let color = preferredColor;
-      if (usedColors.has(color)) {
-        const unused = PORTFOLIO_PALETTE.find((c) => !usedColors.has(c));
-        color = unused ?? PORTFOLIO_PALETTE[idx % PORTFOLIO_PALETTE.length];
-      }
-      usedColors.add(color);
-
-      return { pos, q, unitPriceEur, currentValue, costBasis, pnl, pnlPct, dayPct, color };
-    });
-  }, [positions, quotes]);
+        return { pos, q, unitPriceEur, currentValue, costBasis, pnl, pnlPct, dayPct };
+      }),
+    [positions, quotes],
+  );
 
   const totalValue = enriched.reduce((sum, r) => sum + r.currentValue, 0);
   const totalCost = enriched.reduce((sum, r) => sum + r.costBasis, 0);
@@ -100,15 +95,12 @@ export function PortfolioSection({
     () => Array.from(new Set(positions.map((p) => p.ticker))),
     [positions],
   );
-  const evolutionKey = `${uniqueTickers.join(",")}:${evoRange}`;
-  const isFetchingEvo =
-    chartMode === "evolution" &&
-    !chartCollapsed &&
-    uniqueTickers.length > 0 &&
-    evoState?.key !== evolutionKey;
+  const chartKey = `${uniqueTickers.join(",")}:${range}`;
+  const isFetchingChart =
+    !chartCollapsed && uniqueTickers.length > 0 && chartState?.key !== chartKey;
 
   useEffect(() => {
-    if (chartMode !== "evolution" || chartCollapsed || uniqueTickers.length === 0) return;
+    if (chartCollapsed || uniqueTickers.length === 0) return;
 
     let active = true;
     const controller = new AbortController();
@@ -116,7 +108,7 @@ export function PortfolioSection({
     Promise.allSettled(
       uniqueTickers.map(async (ticker) => {
         const res = await fetch(
-          `/api/finance/chart?symbol=${encodeURIComponent(ticker)}&range=${evoRange}`,
+          `/api/finance/chart?symbol=${encodeURIComponent(ticker)}&range=${range}`,
           { signal: controller.signal },
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -132,7 +124,7 @@ export function PortfolioSection({
             map[res.value.ticker] = res.value.detail;
           }
         }
-        setEvoState({ key: evolutionKey, seriesByTicker: map });
+        setChartState({ key: chartKey, seriesByTicker: map });
       })
       .catch(() => {
         // abort or transient failure
@@ -142,72 +134,118 @@ export function PortfolioSection({
       active = false;
       controller.abort();
     };
-  }, [chartMode, chartCollapsed, uniqueTickers, evoRange, evolutionKey]);
+  }, [chartCollapsed, uniqueTickers, range, chartKey]);
 
-  const pieSlices = useMemo(
-    () =>
-      enriched
-        .filter((r) => r.currentValue > 0)
-        .map((r) => ({
-          id: r.pos.id,
-          ticker: r.pos.ticker,
-          name: r.pos.name,
-          value: r.currentValue,
-          weightPct: totalValue > 0 ? (r.currentValue / totalValue) * 100 : 0,
-          pnlPct: r.pnlPct,
-          color: r.color,
-        })),
-    [enriched, totalValue],
-  );
+  const portfolioCurve = useMemo(() => {
+    const activeSeries = chartState?.seriesByTicker ?? {};
+    const bucketLabels = new Map<string, string>();
+    const perTickerBuckets = new Map<string, Map<string, number>>();
+    const firstPriceByTicker = new Map<string, number>();
 
-  const evolutionChart = useMemo(() => {
-    const activeSeries =
-      evoState?.key === evolutionKey ? evoState.seriesByTicker : evoState?.seriesByTicker ?? {};
-    const dayLabels = new Map<string, string>();
-    const perTickerByDay = new Map<string, Map<string, number>>();
-    const periodReturnByTicker: Record<string, number> = {};
-
-    for (const item of enriched) {
-      const detail = activeSeries[item.pos.ticker];
+    for (const ticker of uniqueTickers) {
+      const detail = activeSeries[ticker];
       if (!detail || detail.points.length < 2) continue;
-      const base = detail.points[0].price;
-      if (!Number.isFinite(base) || base <= 0) continue;
 
-      const dayMap = new Map<string, number>();
+      const eurFactor =
+        detail.price > 0 && detail.priceEur > 0 ? detail.priceEur / detail.price : 1;
+
+      const bucketMap = new Map<string, number>();
+      let firstEur: number | null = null;
+
       for (const pt of detail.points) {
-        const dayKey = new Date(pt.timestamp).toISOString().slice(0, 10);
-        const pct = ((pt.price - base) / base) * 100;
-        dayMap.set(dayKey, Number(pct.toFixed(2)));
-        if (!dayLabels.has(dayKey)) {
-          dayLabels.set(dayKey, pt.label);
+        const priceEur = pt.price * eurFactor;
+        if (!Number.isFinite(priceEur) || priceEur <= 0) continue;
+        if (firstEur === null) firstEur = priceEur;
+        const bKey = getBucketKey(pt.timestamp, range);
+        bucketMap.set(bKey, priceEur);
+        if (!bucketLabels.has(bKey)) {
+          bucketLabels.set(bKey, pt.label);
         }
       }
-      perTickerByDay.set(item.pos.ticker, dayMap);
-      const lastPt = detail.points[detail.points.length - 1];
-      periodReturnByTicker[item.pos.ticker] = ((lastPt.price - base) / base) * 100;
+
+      if (bucketMap.size >= 2 && firstEur !== null) {
+        perTickerBuckets.set(ticker, bucketMap);
+        firstPriceByTicker.set(ticker, firstEur);
+      }
     }
 
-    const sortedDays = Array.from(dayLabels.keys()).sort();
-    const lastKnown: Record<string, number> = {};
-    const rows = sortedDays.map((dayKey) => {
-      const row: Record<string, string | number> = {
-        dayKey,
-        label: dayLabels.get(dayKey) ?? dayKey,
+    const sortedBuckets = Array.from(bucketLabels.keys()).sort();
+    if (sortedBuckets.length < 2 || perTickerBuckets.size === 0) {
+      return {
+        points: [] as PortfolioCurvePoint[],
+        periodChangeEur: 0,
+        periodChangePct: 0,
+        lowEur: null as number | null,
+        highEur: null as number | null,
+        maxDrawdownPct: null as number | null,
+        startEur: null as number | null,
       };
-      for (const [ticker, dayMap] of perTickerByDay.entries()) {
-        const val = dayMap.get(dayKey);
-        if (val !== undefined) {
-          lastKnown[ticker] = val;
-          row[ticker] = val;
-        } else if (lastKnown[ticker] !== undefined) {
-          row[ticker] = lastKnown[ticker];
+    }
+
+    const lastKnownPrice = new Map<string, number>(firstPriceByTicker);
+    const rawPoints: { bucketKey: string; label: string; valueEur: number }[] = [];
+
+    for (const bKey of sortedBuckets) {
+      for (const [ticker, bMap] of perTickerBuckets.entries()) {
+        const v = bMap.get(bKey);
+        if (v !== undefined) {
+          lastKnownPrice.set(ticker, v);
         }
       }
-      return row;
+
+      let valueEur = 0;
+      for (const item of enriched) {
+        const unitEur =
+          lastKnownPrice.get(item.pos.ticker) ?? item.unitPriceEur;
+        valueEur += item.pos.shares * unitEur;
+      }
+
+      rawPoints.push({
+        bucketKey: bKey,
+        label: bucketLabels.get(bKey) ?? bKey,
+        valueEur: Number(valueEur.toFixed(2)),
+      });
+    }
+
+    const firstVal = rawPoints[0].valueEur;
+    const lastVal = rawPoints[rawPoints.length - 1].valueEur;
+    let lowEur = firstVal;
+    let highEur = firstVal;
+    let peakEur = firstVal;
+    let maxDd = 0;
+
+    const points: PortfolioCurvePoint[] = rawPoints.map((pt) => {
+      if (pt.valueEur < lowEur) lowEur = pt.valueEur;
+      if (pt.valueEur > highEur) highEur = pt.valueEur;
+      if (pt.valueEur > peakEur) peakEur = pt.valueEur;
+      const dd = peakEur > 0 ? ((pt.valueEur - peakEur) / peakEur) * 100 : 0;
+      if (dd < maxDd) maxDd = dd;
+
+      const pct = firstVal > 0 ? ((pt.valueEur - firstVal) / firstVal) * 100 : 0;
+      return {
+        bucketKey: pt.bucketKey,
+        label: pt.label,
+        valueEur: pt.valueEur,
+        pct: Number(pct.toFixed(2)),
+      };
     });
 
-    return { rows, periodReturnByTicker };
-  }, [evoState, evolutionKey, enriched]);
+    const periodChangeEur = lastVal - firstVal;
+    const periodChangePct = firstVal > 0 ? (periodChangeEur / firstVal) * 100 : 0;
+
+    return {
+      points,
+      periodChangeEur,
+      periodChangePct,
+      lowEur,
+      highEur,
+      maxDrawdownPct: maxDd,
+      startEur: firstVal,
+    };
+  }, [chartState, uniqueTickers, range, enriched]);
+
+  const periodPositive = portfolioCurve.periodChangeEur >= 0;
+  const strokeColor = periodPositive ? "#30D158" : "#FF453A";
 
   return (
     <section className="space-y-3">
@@ -253,87 +291,67 @@ export function PortfolioSection({
         </div>
       ) : (
         <>
-          {/* Gráfico de inversiones de la cartera (Distribución + Evolución comparativa) */}
+          {/* Gráfico único agregado de evolución de toda la cartera */}
           <div className="rounded-xl bg-surface border border-white/[0.08] p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h3 className="text-[11px] font-mono uppercase tracking-[0.12em] text-label-3">
-                  Gráfico de mis inversiones
-                </h3>
-                <span className="text-[11px] font-mono text-label-3">
-                  · {positions.length} {positions.length === 1 ? "posición" : "posiciones"}
-                </span>
-                {chartCollapsed && (
-                  <span className="text-[12px] font-mono text-label">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[11px] font-mono uppercase tracking-[0.12em] text-label-3">
+                    Evolución de mi cartera
+                  </h3>
+                  <span className="text-[11px] font-mono text-label-3">
+                    · {positions.length} {positions.length === 1 ? "activo" : "activos"}
+                  </span>
+                  {isFetchingChart && (
+                    <LoaderCircle className="w-3.5 h-3.5 animate-spin text-label-3" />
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <span className="text-xl sm:text-2xl font-mono tabular-nums font-semibold text-label">
                     <Money value={totalValue} hidden={privacy} />
                   </span>
-                )}
+                  {portfolioCurve.points.length >= 2 && (
+                    <span
+                      className={cn(
+                        "text-[12.5px] font-mono tabular-nums font-medium",
+                        periodPositive ? "text-sys-green" : "text-sys-red",
+                      )}
+                    >
+                      <Money value={portfolioCurve.periodChangeEur} hidden={privacy} signed />{" "}
+                      <span>
+                        ({range} {formatPct(portfolioCurve.periodChangePct, { signed: true })})
+                      </span>
+                    </span>
+                  )}
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {!chartCollapsed && (
-                  <>
-                    <div
-                      role="tablist"
-                      aria-label="Tipo de gráfico de cartera"
-                      className="inline-flex items-center rounded-lg bg-canvas p-0.5 border border-white/[0.08]"
-                    >
+                  <div
+                    role="tablist"
+                    aria-label="Rango temporal de cartera"
+                    className="inline-flex items-center rounded-lg bg-canvas p-0.5 border border-white/[0.08]"
+                  >
+                    {PORTFOLIO_RANGES.map((r) => (
                       <button
+                        key={r}
                         type="button"
                         role="tab"
-                        aria-selected={chartMode === "distribution"}
-                        onClick={() => setChartMode("distribution")}
+                        aria-selected={range === r}
+                        onClick={() => setRange(r)}
                         className={cn(
-                          "rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors",
-                          chartMode === "distribution"
+                          "rounded-md px-2 py-1 text-[11px] font-mono transition-colors",
+                          range === r
                             ? "bg-elevated-2 text-label"
                             : "text-label-3 hover:text-label-2",
                         )}
                       >
-                        Distribución
+                        {r}
                       </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={chartMode === "evolution"}
-                        onClick={() => setChartMode("evolution")}
-                        className={cn(
-                          "rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors",
-                          chartMode === "evolution"
-                            ? "bg-elevated-2 text-label"
-                            : "text-label-3 hover:text-label-2",
-                        )}
-                      >
-                        Evolución (%)
-                      </button>
-                    </div>
-
-                    {chartMode === "evolution" && (
-                      <div
-                        role="tablist"
-                        aria-label="Rango comparativo"
-                        className="inline-flex items-center rounded-lg bg-canvas p-0.5 border border-white/[0.08]"
-                      >
-                        {EVOLUTION_RANGES.map((r) => (
-                          <button
-                            key={r}
-                            type="button"
-                            role="tab"
-                            aria-selected={evoRange === r}
-                            onClick={() => setEvoRange(r)}
-                            className={cn(
-                              "rounded-md px-2 py-1 text-[11px] font-mono transition-colors",
-                              evoRange === r
-                                ? "bg-elevated-2 text-label"
-                                : "text-label-3 hover:text-label-2",
-                            )}
-                          >
-                            {r}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </>
+                    ))}
+                  </div>
                 )}
 
                 <button
@@ -341,7 +359,7 @@ export function PortfolioSection({
                   onClick={toggleChartCollapsed}
                   aria-expanded={!chartCollapsed}
                   title={chartCollapsed ? "Expandir gráfico" : "Encoger gráfico"}
-                  className="inline-flex items-center gap-1 rounded-lg bg-canvas hover:bg-elevated border border-white/[0.08] px-2 py-1 text-[11.5px] font-medium text-label-2 hover:text-label transition-colors"
+                  className="inline-flex items-center gap-1 rounded-lg bg-canvas hover:bg-elevated border border-white/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-label-2 hover:text-label transition-colors"
                 >
                   {chartCollapsed ? (
                     <>
@@ -358,201 +376,127 @@ export function PortfolioSection({
               </div>
             </div>
 
-            {!chartCollapsed &&
-              (chartMode === "distribution" ? (
-                pieSlices.length === 0 ? (
-                  <div className="py-8 text-center text-[12.5px] text-label-3">
-                    Añade participaciones o valor para graficar tu cartera.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-                    <div className="md:col-span-5 h-48 w-full min-w-0">
-                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                        <PieChart>
-                          <Pie
-                            data={pieSlices}
-                            dataKey="value"
-                            nameKey="ticker"
-                            cx="50%"
-                            cy="50%"
-                            innerRadius={48}
-                            outerRadius={76}
-                            paddingAngle={2}
-                            stroke="none"
-                            isAnimationActive={false}
-                          >
-                            {pieSlices.map((s) => (
-                              <Cell key={s.id} fill={s.color} />
-                            ))}
-                          </Pie>
-                          <Tooltip
-                            formatter={(val, _name, item) => {
-                              const num = typeof val === "number" ? val : Number(val);
-                              const pct = (item?.payload as { weightPct?: number } | undefined)
-                                ?.weightPct;
-                              const moneyText = privacy ? "•••• €" : formatEur(num);
-                              return pct !== undefined
-                                ? `${moneyText} (${formatPct(pct)})`
-                                : moneyText;
-                            }}
-                            contentStyle={{
-                              backgroundColor: "#1C1C1E",
-                              border: "1px solid rgba(255,255,255,0.1)",
-                              borderRadius: "8px",
-                              fontSize: "12px",
-                              color: "#fff",
-                            }}
-                            itemStyle={{ color: "#fff" }}
-                          />
-                        </PieChart>
-                      </ResponsiveContainer>
+            {!chartCollapsed && (
+              <>
+                <div className="h-56 w-full min-w-0">
+                  {isFetchingChart && portfolioCurve.points.length < 2 ? (
+                    <div className="h-full flex items-center justify-center gap-2 text-[12.5px] text-label-2">
+                      <LoaderCircle className="w-4 h-4 animate-spin text-accent" />
+                      <span>Calculando evolución conjunta de tu cartera…</span>
                     </div>
-
-                    <div className="md:col-span-7 divide-y divide-white/[0.05]">
-                      {pieSlices.map((s) => (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => onInspectSymbol?.(s.ticker)}
-                          className="w-full py-2 px-2 rounded-lg hover:bg-white/[0.03] transition-colors flex items-center justify-between gap-3 text-left"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: s.color }}
-                            />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-[12px] font-semibold text-label">
-                                  {s.ticker}
-                                </span>
-                                <span className="text-[11px] font-mono text-label-3 tabular-nums">
-                                  {formatPct(s.weightPct)}
-                                </span>
-                              </div>
-                              <div className="text-[11.5px] text-label-3 truncate">{s.name}</div>
-                            </div>
-                          </div>
-
-                          <div className="text-right shrink-0">
-                            <div className="text-[12.5px] font-medium text-label">
-                              <Money value={s.value} hidden={privacy} />
-                            </div>
-                            <div
-                              className={cn(
-                                "text-[11px] font-mono tabular-nums",
-                                s.pnlPct >= 0 ? "text-sys-green" : "text-sys-red",
-                              )}
-                            >
-                              {formatPct(s.pnlPct, { signed: true })}
-                            </div>
-                          </div>
-                        </button>
-                      ))}
+                  ) : portfolioCurve.points.length < 2 ? (
+                    <div className="h-full flex items-center justify-center text-[12.5px] text-label-3">
+                      Sin suficientes datos históricos para el rango seleccionado.
                     </div>
-                  </div>
-                )
-              ) : (
-                <div className="space-y-3">
-                  <div className="h-56 w-full min-w-0 relative">
-                    {isFetchingEvo && evolutionChart.rows.length === 0 ? (
-                      <div className="h-full flex items-center justify-center gap-2 text-[12.5px] text-label-2">
-                        <LoaderCircle className="w-4 h-4 animate-spin text-accent" />
-                        <span>Cargando comparativa de tus inversiones…</span>
-                      </div>
-                    ) : evolutionChart.rows.length < 2 ? (
-                      <div className="h-full flex items-center justify-center text-[12.5px] text-label-3">
-                        Sin datos históricos suficientes para el rango seleccionado.
-                      </div>
-                    ) : (
-                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                        <LineChart
-                          data={evolutionChart.rows}
-                          margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
-                        >
-                          <ReferenceLine
-                            y={0}
-                            stroke="rgba(255,255,255,0.14)"
-                            strokeDasharray="3 3"
-                          />
-                          <XAxis
-                            dataKey="label"
-                            minTickGap={36}
-                            axisLine={false}
-                            tickLine={false}
-                            tick={{ fill: "rgba(235,235,245,0.4)", fontSize: 11 }}
-                          />
-                          <YAxis
-                            orientation="right"
-                            width={52}
-                            axisLine={false}
-                            tickLine={false}
-                            tickFormatter={(v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(0)}%`}
-                            tick={{ fill: "rgba(235,235,245,0.45)", fontSize: 11 }}
-                          />
-                          <Tooltip
-                            formatter={(val, name) => [
-                              formatPct(typeof val === "number" ? val : Number(val), {
-                                signed: true,
-                              }),
-                              String(name),
-                            ]}
-                            contentStyle={{
-                              backgroundColor: "#1C1C1E",
-                              border: "1px solid rgba(255,255,255,0.12)",
-                              borderRadius: "8px",
-                              fontSize: "12px",
-                              color: "#fff",
-                            }}
-                            labelStyle={{ color: "rgba(235,235,245,0.6)", marginBottom: "2px" }}
-                          />
-                          {enriched.map((item) => (
-                            <Line
-                              key={item.pos.id}
-                              type="monotone"
-                              dataKey={item.pos.ticker}
-                              name={item.pos.ticker}
-                              stroke={item.color}
-                              strokeWidth={1.9}
-                              dot={false}
-                              connectNulls
-                              isAnimationActive={false}
-                            />
-                          ))}
-                        </LineChart>
-                      </ResponsiveContainer>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/[0.06]">
-                    {enriched.map((item) => {
-                      const ret = evolutionChart.periodReturnByTicker[item.pos.ticker];
-                      return (
-                        <button
-                          key={item.pos.id}
-                          type="button"
-                          onClick={() => onInspectSymbol?.(item.pos.ticker)}
-                          className="inline-flex items-center gap-1.5 rounded-md bg-canvas/80 hover:bg-elevated border border-white/[0.07] px-2 py-1 text-[11px] font-mono transition-colors"
-                        >
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: item.color }}
-                          />
-                          <span className="text-label font-medium">{item.pos.ticker}</span>
-                          {ret !== undefined && (
-                            <span className={ret >= 0 ? "text-sys-green" : "text-sys-red"}>
-                              {formatPct(ret, { signed: true })}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                    {isFetchingEvo && (
-                      <LoaderCircle className="w-3.5 h-3.5 animate-spin text-label-3 ml-auto" />
-                    )}
-                  </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                      <AreaChart
+                        data={portfolioCurve.points}
+                        margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                      >
+                        <defs>
+                          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor={strokeColor} stopOpacity={0.28} />
+                            <stop offset="100%" stopColor={strokeColor} stopOpacity={0.0} />
+                          </linearGradient>
+                        </defs>
+                        <ReferenceLine
+                          y={privacy ? 0 : (portfolioCurve.startEur ?? undefined)}
+                          stroke="rgba(255,255,255,0.12)"
+                          strokeDasharray="3 3"
+                        />
+                        <XAxis
+                          dataKey="label"
+                          minTickGap={36}
+                          axisLine={false}
+                          tickLine={false}
+                          tick={{ fill: "rgba(235,235,245,0.4)", fontSize: 11 }}
+                        />
+                        <YAxis
+                          domain={["auto", "auto"]}
+                          orientation="right"
+                          width={64}
+                          axisLine={false}
+                          tickLine={false}
+                          tickFormatter={(v: number) =>
+                            privacy
+                              ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`
+                              : `${Math.round(v)} €`
+                          }
+                          tick={{ fill: "rgba(235,235,245,0.45)", fontSize: 11 }}
+                        />
+                        <Tooltip
+                          formatter={(_val, _name, item) => {
+                            const pt = item?.payload as PortfolioCurvePoint | undefined;
+                            if (!pt) return ["—", "Cartera"];
+                            const valText = privacy ? "•••• €" : formatEur(pt.valueEur);
+                            return [
+                              `${valText} (${formatPct(pt.pct, { signed: true })})`,
+                              "Cartera",
+                            ];
+                          }}
+                          contentStyle={{
+                            backgroundColor: "#1C1C1E",
+                            border: "1px solid rgba(255,255,255,0.12)",
+                            borderRadius: "8px",
+                            fontSize: "12px",
+                            color: "#fff",
+                          }}
+                          labelStyle={{ color: "rgba(235,235,245,0.6)", marginBottom: "2px" }}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey={privacy ? "pct" : "valueEur"}
+                          stroke={strokeColor}
+                          strokeWidth={1.9}
+                          fill={`url(#${gradId})`}
+                          isAnimationActive={false}
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  )}
                 </div>
-              ))}
+
+                {portfolioCurve.points.length >= 2 && (
+                  <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/[0.06] text-[12px]">
+                    <div>
+                      <div className="text-label-3">Rango periodo ({range})</div>
+                      <div className="font-mono tabular-nums text-label mt-0.5">
+                        {portfolioCurve.lowEur !== null && portfolioCurve.highEur !== null ? (
+                          <>
+                            <Money value={portfolioCurve.lowEur} hidden={privacy} /> –{" "}
+                            <Money value={portfolioCurve.highEur} hidden={privacy} />
+                          </>
+                        ) : (
+                          "—"
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-label-3">Drawdown periodo</div>
+                      <div className="font-mono tabular-nums text-label mt-0.5">
+                        {portfolioCurve.maxDrawdownPct !== null
+                          ? formatPct(portfolioCurve.maxDrawdownPct)
+                          : "—"}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-label-3">Variación {range}</div>
+                      <div
+                        className={cn(
+                          "font-mono tabular-nums mt-0.5",
+                          periodPositive ? "text-sys-green" : "text-sys-red",
+                        )}
+                      >
+                        {formatPct(portfolioCurve.periodChangePct, { signed: true })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           {/* Tabla escritorio */}
