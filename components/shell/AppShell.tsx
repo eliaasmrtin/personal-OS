@@ -1,0 +1,187 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useSyncExternalStore } from "react";
+import {
+  CalendarDays,
+  GraduationCap,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Sunrise,
+  Wallet,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { FocusProvider, useFocusMode } from "./FocusContext";
+import { StorageBadge } from "./StorageBadge";
+
+const NAV_ITEMS = [
+  { href: "/", label: "Briefing", short: "Briefing", Icon: Sunrise },
+  { href: "/estudio", label: "Estudio", short: "Estudio", Icon: GraduationCap },
+  { href: "/economia", label: "Economía", short: "Economía", Icon: Wallet },
+  { href: "/agenda", label: "Agenda y Correo", short: "Agenda", Icon: CalendarDays },
+] as const;
+
+const COLLAPSE_KEY = "pos:sidebar-collapsed";
+const COLLAPSE_EVENT = "pos:sidebar-collapsed-change";
+
+function subscribeCollapsed(cb: () => void) {
+  window.addEventListener("storage", cb);
+  window.addEventListener(COLLAPSE_EVENT, cb);
+  return () => {
+    window.removeEventListener("storage", cb);
+    window.removeEventListener(COLLAPSE_EVENT, cb);
+  };
+}
+
+function getCollapsedSnapshot(): boolean {
+  try {
+    return localStorage.getItem(COLLAPSE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function ShellInner({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const { focusMode } = useFocusMode();
+  const collapsed = useSyncExternalStore(subscribeCollapsed, getCollapsedSnapshot, () => false);
+
+  function toggleCollapsed() {
+    const next = !collapsed;
+    try {
+      localStorage.setItem(COLLAPSE_KEY, next ? "1" : "0");
+      window.dispatchEvent(new Event(COLLAPSE_EVENT));
+    } catch {
+      // ignore
+    }
+  }
+
+  const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
+
+  return (
+    <div className="flex h-dvh w-full overflow-hidden bg-base text-label">
+      {/* Barra lateral izquierda (escritorio) */}
+      {!focusMode && (
+        <aside
+          className={cn(
+            "hidden md:flex flex-col shrink-0 bg-canvas border-r border-white/[0.08] transition-[width] duration-200 ease-out select-none",
+            collapsed ? "w-[60px]" : "w-56",
+          )}
+        >
+          {/* Marca + colapsar */}
+          <div
+            className={cn(
+              "h-13 flex items-center border-b border-white/[0.06] px-3",
+              collapsed ? "justify-center" : "justify-between",
+            )}
+          >
+            {!collapsed && (
+              <Link href="/" className="flex items-center gap-2 min-w-0">
+                <span className="w-5 h-5 rounded-[4px] border border-white/15 bg-white/[0.04] flex items-center justify-center text-[9px] font-mono font-semibold text-label-2 shrink-0">
+                  OS
+                </span>
+                <span className="text-[13px] font-medium tracking-tight text-label truncate">
+                  Personal OS
+                </span>
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              title={collapsed ? "Expandir barra lateral" : "Colapsar barra lateral"}
+              className="rounded-lg p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
+              aria-label={collapsed ? "Expandir barra lateral" : "Colapsar barra lateral"}
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          {/* 4 Modos */}
+          <nav className="flex-1 p-2 space-y-1 overflow-y-auto" aria-label="Modos principales">
+            {NAV_ITEMS.map(({ href, label, Icon }) => {
+              const active = isActive(href);
+              return (
+                <Link
+                  key={href}
+                  href={href}
+                  title={collapsed ? label : undefined}
+                  className={cn(
+                    "group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors",
+                    collapsed && "justify-center px-0",
+                    active
+                      ? "bg-white/[0.08] text-label"
+                      : "text-label-2 hover:text-label hover:bg-white/[0.04]",
+                  )}
+                >
+                  <Icon
+                    className={cn(
+                      "w-[16px] h-[16px] shrink-0 transition-colors",
+                      active ? "text-accent" : "text-label-3 group-hover:text-label-2",
+                    )}
+                    strokeWidth={active ? 2 : 1.75}
+                  />
+                  {!collapsed && <span className="truncate">{label}</span>}
+                </Link>
+              );
+            })}
+          </nav>
+
+          {/* Pie discreto: estado almacenamiento */}
+          <div className="p-2 border-t border-white/[0.06]">
+            <StorageBadge collapsed={collapsed} />
+          </div>
+        </aside>
+      )}
+
+      {/* Contenido principal */}
+      <main
+        className={cn(
+          "flex-1 min-w-0 h-dvh overflow-hidden flex flex-col",
+          !focusMode && "pb-tabbar md:pb-0",
+        )}
+      >
+        {children}
+      </main>
+
+      {/* Barra inferior estilo iOS (móvil) */}
+      {!focusMode && (
+        <nav
+          aria-label="Navegación móvil"
+          className="md:hidden fixed inset-x-0 bottom-0 z-40 glass border-t border-white/[0.08] pb-safe"
+        >
+          <div className="grid grid-cols-4 h-14">
+            {NAV_ITEMS.map(({ href, short, Icon }) => {
+              const active = isActive(href);
+              return (
+                <Link
+                  key={href}
+                  href={href}
+                  className={cn(
+                    "flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium transition-colors",
+                    active ? "text-accent" : "text-label-3 active:text-label-2",
+                  )}
+                >
+                  <Icon className="w-5 h-5" strokeWidth={active ? 2.1 : 1.7} />
+                  <span>{short}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+    </div>
+  );
+}
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  return (
+    <FocusProvider>
+      <ShellInner>{children}</ShellInner>
+    </FocusProvider>
+  );
+}

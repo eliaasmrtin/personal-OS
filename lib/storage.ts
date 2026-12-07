@@ -1,0 +1,57 @@
+/**
+ * Capa de repositorio de Personal OS.
+ *
+ * La UI solo conoce la interfaz `Repository`. `getRepository()` elige automáticamente:
+ *   - SupabaseRepository  → si existen NEXT_PUBLIC_SUPABASE_URL y NEXT_PUBLIC_SUPABASE_ANON_KEY
+ *   - LocalRepository     → IndexedDB en el navegador (fallback, funciona sin configurar nada)
+ */
+import type { Note, NoteInput, PdfDocument, Subject, SubjectInput } from "./types";
+
+export type RepositoryKind = "local" | "supabase";
+
+export interface Repository {
+  readonly kind: RepositoryKind;
+
+  // Asignaturas
+  listSubjects(): Promise<Subject[]>;
+  createSubject(input: SubjectInput): Promise<Subject>;
+  updateSubject(id: string, patch: Partial<SubjectInput>): Promise<Subject>;
+  /** Elimina la asignatura junto con sus apuntes y PDFs. */
+  deleteSubject(id: string): Promise<void>;
+
+  // Apuntes
+  listNotes(subjectId: string): Promise<Note[]>;
+  createNote(subjectId: string, input?: Partial<NoteInput>): Promise<Note>;
+  updateNote(id: string, patch: Partial<NoteInput>): Promise<Note>;
+  deleteNote(id: string): Promise<void>;
+
+  // PDFs
+  listPdfs(subjectId: string): Promise<PdfDocument[]>;
+  uploadPdf(subjectId: string, file: File): Promise<PdfDocument>;
+  getPdfBlob(pdf: PdfDocument): Promise<Blob>;
+  deletePdf(pdf: PdfDocument): Promise<void>;
+}
+
+export const MAX_PDF_BYTES = 50 * 1024 * 1024;
+
+export function isSupabaseConfigured(): boolean {
+  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+}
+
+let instance: Promise<Repository> | null = null;
+
+/** Devuelve (y memoriza) el repositorio activo. Solo debe llamarse en el cliente. */
+export function getRepository(): Promise<Repository> {
+  if (!instance) {
+    instance = isSupabaseConfigured()
+      ? import("./storage-supabase").then((m) => new m.SupabaseRepository())
+      : import("./storage-local").then((m) => new m.LocalRepository());
+  }
+  return instance;
+}
+
+export function assertPdf(file: File): void {
+  const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  if (!isPdf) throw new Error(`"${file.name}" no es un PDF.`);
+  if (file.size > MAX_PDF_BYTES) throw new Error(`"${file.name}" supera el límite de 50 MB.`);
+}
