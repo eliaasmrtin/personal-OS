@@ -673,6 +673,30 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
     [repo],
   );
 
+  const handleCreateNoteWithFlashcards = useCallback(
+    async (params: { title: string; content: string; folderId?: string | null }) => {
+      if (!repo || !activeSubjectId) return;
+      const created = await repo.createNote(activeSubjectId, {
+        title: params.title,
+        content: params.content,
+        folderId: params.folderId ?? null,
+      });
+      setNotes((prev) => [created, ...prev]);
+      setAllNotes((prev) => [created, ...prev]);
+      try {
+        const parsed = parseRemNoteMarkdown(created.content, created.id);
+        await repo.syncNoteFlashcards(created.id, activeSubjectId, parsed);
+        await refreshFlashcards(repo);
+      } catch {
+        // No bloquear si la sincronización falla
+      }
+      setActiveNoteId(created.id);
+      setActivePdfId(null);
+      setMobileDrawer("none");
+    },
+    [repo, activeSubjectId, refreshFlashcards],
+  );
+
   const handleAppendToNote = useCallback((markdown: string) => {
     editorRef.current?.appendMarkdown(markdown);
   }, []);
@@ -1389,7 +1413,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
               }
             : undefined
         }
-        onSaveToDeck={handleCreateManyFlashcards}
+        onCreateNoteWithFlashcards={handleCreateNoteWithFlashcards}
       />
 
       {/* Modal crear / editar asignatura */}

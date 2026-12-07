@@ -4,8 +4,8 @@ import { useMemo, useState } from "react";
 import {
   Check,
   CheckSquare,
+  FilePlus2,
   FileText,
-  Layers,
   LoaderCircle,
   Sparkles,
   Square,
@@ -15,7 +15,6 @@ import { Modal } from "@/components/ui/Modal";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import { MAX_AI_PDF_BYTES, type Repository } from "@/lib/storage";
 import type {
-  FlashcardInput,
   FlashcardsAIResponse,
   GeneratedFlashcardBlock,
   Note,
@@ -34,8 +33,39 @@ interface AIFlashcardsModalProps {
   onClose: () => void;
   /** Inserta los bloques seleccionados en sintaxis RemNote dentro del apunte actual. */
   onInsertIntoNote?: (remnoteMarkdown: string) => void;
-  /** Guarda las flashcards parseadas directamente en el mazo de la asignatura. */
-  onSaveToDeck: (cards: FlashcardInput[]) => Promise<void>;
+  /** Crea un nuevo apunte con las flashcards en sintaxis RemNote y las sincroniza con el mazo. */
+  onCreateNoteWithFlashcards: (params: {
+    title: string;
+    content: string;
+    folderId?: string | null;
+  }) => Promise<void>;
+}
+
+function formatBlocksAsRemNoteMarkdown(
+  blocks: GeneratedFlashcardBlock[],
+  headingLevel: "##" | "###",
+): string {
+  const groups: { context: string; syntaxes: string[] }[] = [];
+  const indexByContext = new Map<string, number>();
+
+  for (const b of blocks) {
+    const ctx = b.context?.trim() || "";
+    const syntax = b.syntax.trim();
+    if (!syntax) continue;
+    const existingIdx = indexByContext.get(ctx);
+    if (existingIdx !== undefined) {
+      groups[existingIdx].syntaxes.push(syntax);
+    } else {
+      indexByContext.set(ctx, groups.length);
+      groups.push({ context: ctx, syntaxes: [syntax] });
+    }
+  }
+
+  return groups
+    .map((g) =>
+      g.context ? `${headingLevel} ${g.context}\n\n${g.syntaxes.join("\n\n")}` : g.syntaxes.join("\n\n"),
+    )
+    .join("\n\n");
 }
 
 export function AIFlashcardsModal({
@@ -46,7 +76,7 @@ export function AIFlashcardsModal({
   pdf,
   onClose,
   onInsertIntoNote,
-  onSaveToDeck,
+  onCreateNoteWithFlashcards,
 }: AIFlashcardsModalProps) {
   const sourceLabel = pdf
     ? `PDF: ${pdf.name}`
@@ -71,7 +101,7 @@ export function AIFlashcardsModal({
           pdf={pdf}
           onClose={onClose}
           onInsertIntoNote={onInsertIntoNote}
-          onSaveToDeck={onSaveToDeck}
+          onCreateNoteWithFlashcards={onCreateNoteWithFlashcards}
         />
       )}
     </Modal>
@@ -85,10 +115,19 @@ function AIFlashcardsModalBody({
   pdf,
   onClose,
   onInsertIntoNote,
-  onSaveToDeck,
+  onCreateNoteWithFlashcards,
 }: Omit<AIFlashcardsModalProps, "open">) {
+  const canInsertIntoCurrentNote = Boolean(note && onInsertIntoNote);
+  const defaultTitle = pdf
+    ? `Flashcards · ${pdf.name.replace(/\.pdf$/i, "")}`
+    : note
+      ? `Flashcards · ${note.title || "Apunte"}`
+      : "Flashcards IA";
+
   const [count, setCount] = useState(10);
   const [focus, setFocus] = useState("");
+  const [saveMode, setSaveMode] = useState<"new_note" | "current_note">("new_note");
+  const [noteTitle, setNoteTitle] = useState(defaultTitle);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -190,38 +229,31 @@ function AIFlashcardsModalBody({
     }
   }
 
-  function handleInsertInNote() {
-    if (!onInsertIntoNote || selectedBlocks.length === 0) return;
-    const grouped = selectedBlocks.map((b) => b.syntax.trim()).join("\n\n");
-    const section = `## Flashcards generadas\n\n${grouped}`;
-    onInsertIntoNote(section);
-    onClose();
-  }
+  async function handleSaveToNote() {
+    if (selectedBlocks.length === 0) return;
 
-  async function handleSaveDeck() {
-    if (!subject || selectedBlocks.length === 0) return;
+    if (saveMode === "current_note" && canInsertIntoCurrentNote && onInsertIntoNote) {
+      const body = formatBlocksAsRemNoteMarkdown(selectedBlocks, "###");
+      onInsertIntoNote(`## Flashcards generadas\n\n${body}`);
+      onClose();
+      return;
+    }
+
+    if (!subject) return;
     setSaving(true);
     setError(null);
     try {
-      const inputs: FlashcardInput[] = [];
-      for (const block of selectedBlocks) {
-        const parsed = parsedByBlock.get(block.id) ?? [];
-        for (const p of parsed) {
-          inputs.push({
-            subjectId: subject.id,
-            noteId: null,
-            cardType: p.cardType,
-            front: p.front,
-            back: p.back,
-            parentContext: block.context || p.parentContext || pdf?.name || note?.title || "",
-            tags: block.tags ?? [],
-          });
-        }
-      }
-      await onSaveToDeck(inputs);
+      const finalTitle = noteTitle.trim() || defaultTitle;
+      const body = formatBlocksAsRemNoteMarkdown(selectedBlocks, "##");
+      const content = `# ${finalTitle}\n\n${body}\n`;
+      await onCreateNoteWithFlashcards({
+        title: finalTitle,
+        content,
+        folderId: pdf?.folderId ?? note?.folderId ?? null,
+      });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "No se pudieron guardar las tarjetas.");
+      setError(err instanceof Error ? err.message : "No se pudo crear el apunte con flashcards.");
     } finally {
       setSaving(false);
     }
@@ -371,42 +403,96 @@ function AIFlashcardsModalBody({
           </div>
         )}
 
-        {/* Acciones finales */}
+        {/* Destino en apuntes y acciones finales */}
         {blocks.length > 0 && (
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-white/[0.07]">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl px-3.5 py-2 text-[12.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
-            >
-              Cancelar
-            </button>
+          <div className="space-y-3 pt-3 border-t border-white/[0.07]">
+            <div className="rounded-xl bg-surface border border-white/[0.07] p-3 space-y-2.5">
+              {canInsertIntoCurrentNote && (
+                <div className="inline-flex items-center rounded-lg bg-elevated p-0.5 border border-white/[0.07]">
+                  <button
+                    type="button"
+                    onClick={() => setSaveMode("new_note")}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                      saveMode === "new_note"
+                        ? "bg-accent text-white"
+                        : "text-label-2 hover:text-label",
+                    )}
+                  >
+                    Nuevo apunte
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSaveMode("current_note")}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                      saveMode === "current_note"
+                        ? "bg-accent text-white"
+                        : "text-label-2 hover:text-label",
+                    )}
+                  >
+                    Añadir a este apunte
+                  </button>
+                </div>
+              )}
 
-            {onInsertIntoNote && note && (
+              {saveMode === "new_note" && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-label-2">
+                    Título del apunte
+                  </label>
+                  <input
+                    type="text"
+                    value={noteTitle}
+                    onChange={(e) => setNoteTitle(e.target.value)}
+                    placeholder="Título del apunte de flashcards…"
+                    className="w-full rounded-lg bg-elevated border border-white/[0.07] px-3 py-1.5 text-[12.5px] text-label placeholder:text-label-3 focus:outline-none focus:border-accent/60"
+                  />
+                </div>
+              )}
+
+              <p className="text-[11px] text-label-3">
+                Se guardarán en sintaxis RemNote dentro del apunte y se sincronizarán automáticamente
+                con tus flashcards.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
-                disabled={selectedBlocks.length === 0 || saving}
-                onClick={handleInsertInNote}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-elevated hover:bg-elevated-2 border border-white/[0.1] disabled:opacity-40 px-3.5 py-2 text-[12.5px] font-medium text-label transition-colors"
+                onClick={onClose}
+                className="rounded-xl px-3.5 py-2 text-[12.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
               >
-                <FileText className="w-3.5 h-3.5 text-accent" />
-                <span>Insertar en el apunte</span>
+                Cancelar
               </button>
-            )}
 
-            <button
-              type="button"
-              disabled={selectedBlocks.length === 0 || saving || !subject}
-              onClick={() => void handleSaveDeck()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 px-4 py-2 text-[12.5px] font-medium text-white transition-colors"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>
-                {saving
-                  ? "Guardando…"
-                  : `Guardar en el mazo (${selectedCardCount})`}
-              </span>
-            </button>
+              <button
+                type="button"
+                disabled={
+                  selectedBlocks.length === 0 ||
+                  saving ||
+                  (saveMode === "new_note" && !subject)
+                }
+                onClick={() => void handleSaveToNote()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 px-4 py-2 text-[12.5px] font-medium text-white transition-colors"
+              >
+                {saveMode === "current_note" ? (
+                  <>
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Añadir al apunte ({selectedCardCount})</span>
+                  </>
+                ) : (
+                  <>
+                    <FilePlus2 className="w-3.5 h-3.5" />
+                    <span>
+                      {saving
+                        ? "Creando apunte…"
+                        : `Crear apunte (${selectedCardCount} tarjetas)`}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         )}
       </div>

@@ -58,6 +58,8 @@ export interface PdfTextAnnotation {
   fontSize: number;
   x: number;
   y: number;
+  /** Ancho opcional del cuadro de texto normalizado respecto al ancho de página. */
+  width?: number;
   text: string;
   bg?: boolean;
 }
@@ -239,6 +241,52 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxInnerWidth: number | null,
+): string[] {
+  const paragraphs = text.split("\n");
+  if (!maxInnerWidth || maxInnerWidth <= 20) return paragraphs;
+
+  const lines: string[] = [];
+  for (const para of paragraphs) {
+    if (!para) {
+      lines.push("");
+      continue;
+    }
+    const words = para.split(/(\s+)/);
+    let current = "";
+    for (const token of words) {
+      const candidate = current + token;
+      if (ctx.measureText(candidate).width <= maxInnerWidth) {
+        current = candidate;
+      } else {
+        if (current.trimEnd()) {
+          lines.push(current.trimEnd());
+          current = token.trimStart();
+        } else {
+          // Palabra más larga que el ancho del cuadro: dividir por caracteres
+          let chunk = "";
+          for (const ch of token) {
+            if (ctx.measureText(chunk + ch).width > maxInnerWidth && chunk) {
+              lines.push(chunk);
+              chunk = ch;
+            } else {
+              chunk += ch;
+            }
+          }
+          current = chunk;
+        }
+      }
+    }
+    if (current.trimEnd() || lines.length === 0) {
+      lines.push(current.trimEnd());
+    }
+  }
+  return lines;
+}
+
 export function renderAnnotation(
   ctx: CanvasRenderingContext2D,
   ann: PdfAnnotation,
@@ -385,24 +433,37 @@ export function renderAnnotation(
   if (ann.kind === "text") {
     const fontPx = Math.max(11, (ann.fontSize / 1000) * width);
     const lineHeight = fontPx * 1.32;
-    const lines = ann.text.split("\n");
-    ctx.font = `600 ${fontPx}px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
+    const padX = 10;
+    const padY = 7;
+    ctx.font = `500 ${fontPx}px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
     ctx.textBaseline = "top";
 
-    const maxLineW = lines.reduce((acc, line) => Math.max(acc, ctx.measureText(line || " ").width), 0);
-    const padX = 8;
-    const padY = 6;
-    const boxW = maxLineW + padX * 2;
-    const boxH = lines.length * lineHeight + padY * 2;
+    let lines: string[];
+    let boxW: number;
+    if (ann.width && ann.width > 0) {
+      const targetBoxW = Math.max(72, ann.width * width);
+      lines = wrapTextLines(ctx, ann.text, targetBoxW - padX * 2);
+      boxW = targetBoxW;
+    } else {
+      lines = ann.text.split("\n");
+      const maxLineW = lines.reduce(
+        (acc, line) => Math.max(acc, ctx.measureText(line || " ").width),
+        0,
+      );
+      boxW = maxLineW + padX * 2;
+    }
+
+    const boxH = Math.max(1, lines.length) * lineHeight + padY * 2;
     const tx = ann.x * width;
     const ty = ann.y * height;
 
     if (ann.bg !== false) {
-      drawRoundedRectPath(ctx, tx, ty, boxW, boxH, 6);
-      ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+      const isWhiteText = ann.color.toLowerCase() === "#ffffff";
+      drawRoundedRectPath(ctx, tx, ty, boxW, boxH, 7);
+      ctx.fillStyle = isWhiteText ? "rgba(24, 24, 28, 0.92)" : "rgba(255, 255, 255, 0.94)";
       ctx.fill();
       ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(17, 24, 39, 0.14)";
+      ctx.strokeStyle = isWhiteText ? "rgba(255, 255, 255, 0.18)" : "rgba(17, 24, 39, 0.16)";
       ctx.stroke();
     }
 
@@ -503,11 +564,22 @@ export function hitTestAnnotation(
   }
 
   if (ann.kind === "text") {
-    const lines = ann.text.split("\n");
-    const longest = lines.reduce((m, l) => Math.max(m, l.length), 1);
+    const paragraphs = ann.text.split("\n");
+    const longest = paragraphs.reduce((m, l) => Math.max(m, l.length), 1);
     const estCharW = (ann.fontSize / 1000) * 0.6;
-    const estW = Math.max(0.06, longest * estCharW + 0.025);
-    const estH = Math.max(0.03, lines.length * (ann.fontSize / 1000) * 1.45 + 0.02);
+    const estW =
+      ann.width && ann.width > 0
+        ? Math.max(0.08, ann.width)
+        : Math.max(0.06, longest * estCharW + 0.025);
+    let estLineCount = paragraphs.length;
+    if (ann.width && ann.width > 0) {
+      const charsPerLine = Math.max(6, Math.floor((ann.width - 0.02) / estCharW));
+      estLineCount = paragraphs.reduce(
+        (sum, line) => sum + Math.max(1, Math.ceil(line.length / charsPerLine)),
+        0,
+      );
+    }
+    const estH = Math.max(0.03, estLineCount * (ann.fontSize / 1000) * 1.45 + 0.02);
     return (
       nx >= ann.x - tolerance &&
       nx <= ann.x + estW + tolerance &&
@@ -517,6 +589,57 @@ export function hitTestAnnotation(
   }
 
   return false;
+}
+
+export function getAnnotationsBounds(annotations: PdfAnnotation[]): {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+} {
+  let minX = 0;
+  let maxX = 1;
+  let minY = 0;
+  let maxY = 1;
+
+  for (const ann of annotations) {
+    if (ann.kind === "stroke") {
+      for (const pt of ann.points) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+    } else if (ann.kind === "shape") {
+      minX = Math.min(minX, ann.x1, ann.x2);
+      maxX = Math.max(maxX, ann.x1, ann.x2);
+      minY = Math.min(minY, ann.y1, ann.y2);
+      maxY = Math.max(maxY, ann.y1, ann.y2);
+    } else if (ann.kind === "text") {
+      const paragraphs = ann.text.split("\n");
+      const longest = paragraphs.reduce((m, l) => Math.max(m, l.length), 1);
+      const estCharW = (ann.fontSize / 1000) * 0.6;
+      const estW =
+        ann.width && ann.width > 0
+          ? Math.max(0.08, ann.width)
+          : Math.max(0.08, longest * estCharW + 0.03);
+      let estLineCount = paragraphs.length;
+      if (ann.width && ann.width > 0) {
+        const charsPerLine = Math.max(6, Math.floor((ann.width - 0.02) / estCharW));
+        estLineCount = paragraphs.reduce(
+          (sum, line) => sum + Math.max(1, Math.ceil(line.length / charsPerLine)),
+          0,
+        );
+      }
+      const estH = Math.max(0.04, estLineCount * (ann.fontSize / 1000) * 1.45 + 0.02);
+      minX = Math.min(minX, ann.x);
+      maxX = Math.max(maxX, ann.x + estW);
+      minY = Math.min(minY, ann.y);
+      maxY = Math.max(maxY, ann.y + estH);
+    }
+  }
+
+  return { minX, maxX, minY, maxY };
 }
 
 // -----------------------------------------------------------------------------
@@ -532,38 +655,123 @@ export async function exportAnnotatedPdf(
   const pdfDoc = await PDFDocument.load(originalBytes);
   const pages = pdfDoc.getPages();
 
+  const hasExtendedMargins = pages.some((_, idx) => {
+    const anns = doc.pages[String(idx + 1)];
+    if (!anns || anns.length === 0) return false;
+    const b = getAnnotationsBounds(anns);
+    return b.minX < 0 || b.maxX > 1 || b.minY < 0 || b.maxY > 1;
+  });
+
+  if (!hasExtendedMargins) {
+    for (let i = 0; i < pages.length; i++) {
+      const pageKey = String(i + 1);
+      const anns = doc.pages[pageKey];
+      if (!anns || anns.length === 0) continue;
+
+      const page = pages[i];
+      const { width, height } = page.getSize();
+      const scale = Math.min(2, 2200 / Math.max(width, height));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+
+      renderAnnotationsToCanvas(ctx, anns, canvas.width, canvas.height, { exportMode: true });
+
+      const pngBlob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob((b) => resolve(b), "image/png");
+      });
+      if (!pngBlob) continue;
+
+      const pngBytes = await pngBlob.arrayBuffer();
+      const pngImage = await pdfDoc.embedPng(pngBytes);
+      page.drawImage(pngImage, {
+        x: 0,
+        y: 0,
+        width,
+        height,
+      });
+    }
+
+    const savedBytes = await pdfDoc.save();
+    return new Blob([new Uint8Array(savedBytes)], { type: "application/pdf" });
+  }
+
+  const outDoc = await PDFDocument.create();
+
   for (let i = 0; i < pages.length; i++) {
     const pageKey = String(i + 1);
     const anns = doc.pages[pageKey];
-    if (!anns || anns.length === 0) continue;
+    const origPage = pages[i];
+    const { width, height } = origPage.getSize();
 
-    const page = pages[i];
-    const { width, height } = page.getSize();
-    const scale = Math.min(2, 2200 / Math.max(width, height));
+    const bounds = anns && anns.length > 0 ? getAnnotationsBounds(anns) : null;
+    const extraLeft = bounds && bounds.minX < 0 ? (-bounds.minX + 0.03) * width : 0;
+    const extraRight = bounds && bounds.maxX > 1 ? (bounds.maxX - 1 + 0.03) * width : 0;
+    const extraTop = bounds && bounds.minY < 0 ? (-bounds.minY + 0.03) * height : 0;
+    const extraBottom = bounds && bounds.maxY > 1 ? (bounds.maxY - 1 + 0.03) * height : 0;
 
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) continue;
+    if (extraLeft === 0 && extraRight === 0 && extraTop === 0 && extraBottom === 0) {
+      const [copied] = await outDoc.copyPages(pdfDoc, [i]);
+      outDoc.addPage(copied);
 
-    renderAnnotationsToCanvas(ctx, anns, canvas.width, canvas.height, { exportMode: true });
+      if (anns && anns.length > 0) {
+        const scale = Math.min(2, 2200 / Math.max(width, height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          renderAnnotationsToCanvas(ctx, anns, canvas.width, canvas.height, { exportMode: true });
+          const pngBlob = await new Promise<Blob | null>((resolve) => {
+            canvas.toBlob((b) => resolve(b), "image/png");
+          });
+          if (pngBlob) {
+            const pngBytes = await pngBlob.arrayBuffer();
+            const pngImage = await outDoc.embedPng(pngBytes);
+            copied.drawImage(pngImage, { x: 0, y: 0, width, height });
+          }
+        }
+      }
+    } else {
+      const fullW = width + extraLeft + extraRight;
+      const fullH = height + extraTop + extraBottom;
+      const outPage = outDoc.addPage([fullW, fullH]);
+      const [embedded] = await outDoc.embedPdf(pdfDoc, [i]);
+      outPage.drawPage(embedded, {
+        x: extraLeft,
+        y: extraBottom,
+        width,
+        height,
+      });
 
-    const pngBlob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob((b) => resolve(b), "image/png");
-    });
-    if (!pngBlob) continue;
+      if (anns && anns.length > 0) {
+        const scale = Math.min(2, 2200 / Math.max(fullW, fullH));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(fullW * scale));
+        canvas.height = Math.max(1, Math.round(fullH * scale));
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.save();
+          ctx.translate(extraLeft * scale, extraTop * scale);
+          renderAnnotationsToCanvas(ctx, anns, width * scale, height * scale, { exportMode: true });
+          ctx.restore();
 
-    const pngBytes = await pngBlob.arrayBuffer();
-    const pngImage = await pdfDoc.embedPng(pngBytes);
-    page.drawImage(pngImage, {
-      x: 0,
-      y: 0,
-      width,
-      height,
-    });
+          const pngBlob = await new Promise<Blob | null>((resolve) => {
+            canvas.toBlob((b) => resolve(b), "image/png");
+          });
+          if (pngBlob) {
+            const pngBytes = await pngBlob.arrayBuffer();
+            const pngImage = await outDoc.embedPng(pngBytes);
+            outPage.drawImage(pngImage, { x: 0, y: 0, width: fullW, height: fullH });
+          }
+        }
+      }
+    }
   }
 
-  const savedBytes = await pdfDoc.save();
+  const savedBytes = await outDoc.save();
   return new Blob([new Uint8Array(savedBytes)], { type: "application/pdf" });
 }

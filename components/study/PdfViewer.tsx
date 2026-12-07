@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
+  Columns2,
   Download,
   Eraser,
   ExternalLink,
@@ -68,12 +69,13 @@ const TOOL_BUTTONS: {
   { id: "line", label: "Línea", shortcut: "L", Icon: Minus },
   { id: "rect", label: "Rectángulo", shortcut: "R", Icon: Square },
   { id: "ellipse", label: "Elipse / Círculo", shortcut: "O", Icon: Circle },
-  { id: "text", label: "Texto", shortcut: "T", Icon: Type },
+  { id: "text", label: "Cuadro de texto", shortcut: "T", Icon: Type },
   { id: "eraser", label: "Borrador de trazos", shortcut: "E", Icon: Eraser },
 ];
 
 const PEN_PRESETS = [2, 3.5, 6] as const;
 const HIGHLIGHTER_PRESETS = [14, 22, 32] as const;
+const TEXT_FONT_PRESETS = [14, 18, 24] as const;
 
 export function PdfViewer(props: PdfViewerProps) {
   return <PdfViewerInner key={props.pdf.id} {...props} />;
@@ -96,6 +98,10 @@ function PdfViewerInner({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: P
   const [highlighterSize, setHighlighterSize] = useState(22);
   const [shapeSize, setShapeSize] = useState(3);
   const [shapeFill, setShapeFill] = useState(false);
+  const [textFontSize, setTextFontSize] = useState(18);
+  const [textBg, setTextBg] = useState(true);
+  const [expandedMargins, setExpandedMargins] = useState(false);
+  const [viewerWidth, setViewerWidth] = useState(0);
   const [pressureEnabled, setPressureEnabled] = useState(true);
   const [penOnly, setPenOnly] = useState(false);
   const [stylusDetected, setStylusDetected] = useState(false);
@@ -210,6 +216,19 @@ function PdfViewerInner({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: P
     initialFitDoneRef.current = true;
     fitToWidth();
   }, [pdfDoc, fitToWidth]);
+
+  // Medir el ancho visible del visor para expandir el lienzo a toda la zona gris
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    setViewerWidth(el.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(() => {
+      setViewerWidth(el.clientWidth);
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
 
   // Debounce de autoguardado en IndexedDB
   const scheduleSave = useCallback((nextDoc: PdfAnnotationsDoc) => {
@@ -624,6 +643,58 @@ function PdfViewerInner({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: P
               </div>
             )}
 
+            {/* Controles para Cuadro de texto */}
+            {tool === "text" && (
+              <>
+                <div className="inline-flex items-center gap-1.5 rounded-lg bg-canvas px-2 py-1 border border-white/[0.07]">
+                  {TEXT_FONT_PRESETS.map((preset) => {
+                    const active = Math.abs(textFontSize - preset) <= 1.5;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTextFontSize(preset)}
+                        title={`Tamaño de texto ${preset}`}
+                        className={cn(
+                          "px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums transition-colors",
+                          active
+                            ? "bg-white/[0.14] text-label"
+                            : "text-label-3 hover:text-label hover:bg-white/[0.06]",
+                        )}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                  <input
+                    type="range"
+                    min={11}
+                    max={38}
+                    step={1}
+                    value={textFontSize}
+                    onChange={(e) => setTextFontSize(Number(e.target.value))}
+                    aria-label="Tamaño de fuente del cuadro de texto"
+                    className="w-14 accent-accent cursor-pointer"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setTextBg((v) => !v)}
+                  title="Fondo del cuadro de texto"
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium border transition-colors",
+                    textBg
+                      ? "bg-accent/15 border-accent/40 text-accent"
+                      : "bg-canvas border-white/[0.07] text-label-2 hover:text-label",
+                  )}
+                >
+                  <PaintBucket className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">Fondo</span>
+                </button>
+              </>
+            )}
+
             {/* Relleno suave para rectángulos / elipses */}
             {showShapeFill && (
               <button
@@ -641,6 +712,22 @@ function PdfViewerInner({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: P
                 <span className="hidden lg:inline">Relleno</span>
               </button>
             )}
+
+            {/* Márgenes ampliados para escribir fuera del PDF */}
+            <button
+              type="button"
+              onClick={() => setExpandedMargins((v) => !v)}
+              title="Ampliar márgenes laterales para escribir fuera del PDF"
+              className={cn(
+                "inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium border transition-colors",
+                expandedMargins
+                  ? "bg-accent/15 border-accent/40 text-accent"
+                  : "bg-canvas border-white/[0.07] text-label-2 hover:text-label",
+              )}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Márgenes</span>
+            </button>
 
             {/* Controles Wacom Intuos */}
             <div className="inline-flex items-center gap-1">
@@ -861,7 +948,7 @@ function PdfViewerInner({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: P
             <span>Cargando documento y capa de dibujo…</span>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-5 pb-8">
+          <div className="w-max min-w-full flex flex-col items-center gap-5 pb-8">
             {Array.from({ length: numPages }, (_, idx) => {
               const pageNumber = idx + 1;
               return (
@@ -870,11 +957,15 @@ function PdfViewerInner({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: P
                   pdfDoc={pdfDoc}
                   pageNumber={pageNumber}
                   scale={scale}
+                  viewerWidth={viewerWidth}
+                  expandedMargins={expandedMargins}
                   defaultAspectRatio={defaultAspectRatio}
                   annotations={annDoc.pages[String(pageNumber)] ?? []}
                   tool={tool}
                   color={activeColor}
                   size={activeSize}
+                  textFontSize={textFontSize}
+                  textBg={textBg}
                   shapeFill={shapeFill}
                   pressureEnabled={pressureEnabled}
                   penOnly={penOnly}
