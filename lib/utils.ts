@@ -83,3 +83,25 @@ export function countWords(text: string): number {
   const m = stripped.match(/[\p{L}\p{N}]+/gu);
   return m ? m.length : 0;
 }
+
+/**
+ * Valida y normaliza enlaces externos para bloquear esquemas peligrosos como `javascript:`, `data:` o `vbscript:`.
+ */
+export function sanitizeExternalUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === "https:" ||
+      parsed.protocol === "http:" ||
+      parsed.protocol === "mailto:"
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

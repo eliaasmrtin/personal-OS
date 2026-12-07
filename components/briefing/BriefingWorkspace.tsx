@@ -47,7 +47,7 @@ import type {
   QuotesResponse,
   Subject,
 } from "@/lib/types";
-import { cn, formatRelative, getLocalDateKey } from "@/lib/utils";
+import { cn, formatRelative, getLocalDateKey, sanitizeExternalUrl } from "@/lib/utils";
 import { BriefingAIPanel } from "./BriefingAIPanel";
 import { BriefingSettingsModal } from "./BriefingSettingsModal";
 import { SaveToStudyModal } from "./SaveToStudyModal";
@@ -856,15 +856,20 @@ export function BriefingWorkspace() {
                             )}
                           </div>
 
-                          <a
-                            href={item.urlOriginal}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[12px] text-label-3 hover:text-label transition-colors"
-                          >
-                            <span>Fuente original</span>
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
+                          {(() => {
+                            const safeOriginalUrl = sanitizeExternalUrl(item.urlOriginal);
+                            return safeOriginalUrl ? (
+                              <a
+                                href={safeOriginalUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[12px] text-label-3 hover:text-label transition-colors"
+                              >
+                                <span>Fuente original</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            ) : null;
+                          })()}
                         </div>
                       </article>
                     );

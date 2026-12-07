@@ -192,22 +192,32 @@ class YahooQuoteProvider implements QuoteProvider {
       );
 
       const price =
-        typeof meta.regularMarketPrice === "number" && Number.isFinite(meta.regularMarketPrice)
+        typeof meta.regularMarketPrice === "number" &&
+        Number.isFinite(meta.regularMarketPrice) &&
+        meta.regularMarketPrice > 0
           ? meta.regularMarketPrice
           : (closes.at(-1) ?? 0);
 
-      const prevClose =
+      if (!Number.isFinite(price) || price <= 0) {
+        throw new Error(`Sin precio válido para ${key}`);
+      }
+
+      const candidatePrev =
         closes.length >= 2
           ? closes[closes.length - 2]
           : (meta.previousClose ?? meta.chartPreviousClose ?? price);
+      const prevClose =
+        typeof candidatePrev === "number" && Number.isFinite(candidatePrev) && candidatePrev > 0
+          ? candidatePrev
+          : price;
 
       const data: RawChartQuote = {
         symbol: key,
         shortName: meta.shortName || meta.longName || key,
         currency: meta.currency || "USD",
         price,
-        prevClose: prevClose || price,
-        sparkline: closes.length >= 2 ? closes.slice(-20) : [prevClose || price, price],
+        prevClose,
+        sparkline: closes.length >= 2 ? closes.slice(-20) : [prevClose, price],
       };
       quoteCache.set(key, { data, expiresAt: Date.now() + CACHE_TTL_MS });
       return data;
@@ -228,15 +238,18 @@ export function convertToEur(
   eurUsd: number,
   eurGbp: number,
 ): number {
+  if (!Number.isFinite(amount)) return 0;
+  const safeUsd = Number.isFinite(eurUsd) && eurUsd > 0 ? eurUsd : 1.0826;
+  const safeGbp = Number.isFinite(eurGbp) && eurGbp > 0 ? eurGbp : 0.854;
   switch (currency) {
     case "EUR":
       return amount;
     case "USD":
-      return eurUsd > 0 ? amount / eurUsd : amount / 1.08;
+      return amount / safeUsd;
     case "GBP":
-      return eurGbp > 0 ? amount / eurGbp : amount / 0.85;
+      return amount / safeGbp;
     case "GBp":
-      return eurGbp > 0 ? (amount * 0.01) / eurGbp : (amount * 0.01) / 0.85;
+      return (amount * 0.01) / safeGbp;
     default:
       return amount;
   }
@@ -292,26 +305,30 @@ export async function fetchMarketQuotes(
     }
   });
 
-  const eurUsd = rawMap.get("EURUSD=X")?.price || 1.0826;
-  const eurGbp = rawMap.get("EURGBP=X")?.price || 0.854;
+  const rawUsd = rawMap.get("EURUSD=X")?.price;
+  const rawGbp = rawMap.get("EURGBP=X")?.price;
+  const eurUsd = typeof rawUsd === "number" && Number.isFinite(rawUsd) && rawUsd > 0 ? rawUsd : 1.0826;
+  const eurGbp = typeof rawGbp === "number" && Number.isFinite(rawGbp) && rawGbp > 0 ? rawGbp : 0.854;
 
   const quotes: Record<string, MarketQuote> = {};
   for (const sym of list) {
     const raw = rawMap.get(sym);
-    if (!raw) continue;
-    const change = raw.price - raw.prevClose;
-    const changePercent = raw.prevClose > 0 ? (change / raw.prevClose) * 100 : 0;
+    if (!raw || !Number.isFinite(raw.price)) continue;
+    const safePrev =
+      Number.isFinite(raw.prevClose) && raw.prevClose > 0 ? raw.prevClose : raw.price;
+    const change = raw.price - safePrev;
+    const changePercent = safePrev > 0 ? (change / safePrev) * 100 : 0;
 
     quotes[sym] = {
       symbol: raw.symbol,
       shortName: raw.shortName,
       currency: raw.currency,
       price: raw.price,
-      prevClose: raw.prevClose,
-      change,
-      changePercent,
+      prevClose: safePrev,
+      change: Number.isFinite(change) ? change : 0,
+      changePercent: Number.isFinite(changePercent) ? changePercent : 0,
       priceEur: convertToEur(raw.price, raw.currency, eurUsd, eurGbp),
-      prevCloseEur: convertToEur(raw.prevClose, raw.currency, eurUsd, eurGbp),
+      prevCloseEur: convertToEur(safePrev, raw.currency, eurUsd, eurGbp),
       sparkline: raw.sparkline,
       stale: raw.stale,
     };
@@ -438,24 +455,31 @@ export async function fetchAssetDetail(
     dailyNavNote = true;
   }
 
-  const price =
+  const rawPrice =
     typeof meta.regularMarketPrice === "number" && Number.isFinite(meta.regularMarketPrice)
       ? meta.regularMarketPrice
       : (points.at(-1)?.price ?? 0);
+  const price = Number.isFinite(rawPrice) ? rawPrice : 0;
 
   // Referencia de cierre anterior para variación diaria
   const dailyPoints = dailyRes?.points ?? points;
-  const prevClose =
+  const candidatePrevClose =
     dailyPoints.length >= 2
       ? dailyPoints[dailyPoints.length - 2].price
       : (meta.previousClose ?? meta.chartPreviousClose ?? price);
+  const prevClose =
+    typeof candidatePrevClose === "number" && Number.isFinite(candidatePrevClose) && candidatePrevClose > 0
+      ? candidatePrevClose
+      : price;
 
-  const dayChange = price - prevClose;
-  const dayChangePercent = prevClose > 0 ? (dayChange / prevClose) * 100 : 0;
+  const dayChange = Number.isFinite(price - prevClose) ? price - prevClose : 0;
+  const dayChangePercent = prevClose > 0 && Number.isFinite(dayChange) ? (dayChange / prevClose) * 100 : 0;
 
   const firstPrice = points[0]?.price ?? prevClose;
-  const periodChange = price - firstPrice;
-  const periodChangePercent = firstPrice > 0 ? (periodChange / firstPrice) * 100 : 0;
+  const safeFirstPrice = Number.isFinite(firstPrice) && firstPrice > 0 ? firstPrice : prevClose;
+  const periodChange = Number.isFinite(price - safeFirstPrice) ? price - safeFirstPrice : 0;
+  const periodChangePercent =
+    safeFirstPrice > 0 && Number.isFinite(periodChange) ? (periodChange / safeFirstPrice) * 100 : 0;
 
   const currency = meta.currency || "USD";
   const detail: AssetDetail = {

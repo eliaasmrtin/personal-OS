@@ -84,6 +84,33 @@ export interface AIProvider {
   streamChat(req: AIChatRequest): AsyncIterable<string>;
 }
 
+export function sanitizeAIErrorMessage(err: unknown): string {
+  let msg = err instanceof Error ? err.message : String(err || "Error desconocido");
+  const envSecrets = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.OPENROUTER_API_KEY,
+    process.env.GROQ_API_KEY,
+    process.env.APP_ACCESS_PASSWORD,
+    process.env.CRON_SECRET,
+  ];
+  for (const secret of envSecrets) {
+    if (secret && secret.trim().length >= 6) {
+      msg = msg.split(secret.trim()).join("[REDACTED]");
+    }
+  }
+  msg = msg
+    .replace(/AIza[A-Za-z0-9_-]{10,}/g, "[REDACTED]")
+    .replace(/\bsk-[A-Za-z0-9_-]{10,}/g, "[REDACTED]")
+    .replace(/\bgsk_[A-Za-z0-9_-]{10,}/g, "[REDACTED]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]");
+  if (msg.length > 240) {
+    return `${msg.slice(0, 237)}...`;
+  }
+  return msg;
+}
+
 export class AIConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -260,7 +287,7 @@ class MultiAIProvider implements AIProvider {
         }
         return;
       } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") {
+        if (err instanceof Error && err.name === "AbortError" && req.signal?.aborted) {
           throw err;
         }
         lastError = err;
@@ -329,7 +356,7 @@ export function toTextStream(iterable: AsyncIterable<string>): ReadableStream<Ui
         if (done) controller.close();
         else if (value) controller.enqueue(encoder.encode(value));
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = sanitizeAIErrorMessage(err);
         controller.enqueue(encoder.encode(`\n\n> ⚠️ **Error del proveedor de IA:** ${msg}`));
         controller.close();
       }
@@ -351,7 +378,7 @@ export function toNDJSONStream(events: AsyncIterable<AIStreamEvent>): ReadableSt
         if (done) controller.close();
         else if (value) controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = sanitizeAIErrorMessage(err);
         const ev: AIStreamEvent = { type: "error", message: msg };
         controller.enqueue(encoder.encode(`${JSON.stringify(ev)}\n`));
         controller.close();

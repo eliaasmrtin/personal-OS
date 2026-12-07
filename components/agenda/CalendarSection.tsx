@@ -11,7 +11,7 @@ import {
   Video,
 } from "lucide-react";
 import type { CalendarEventItem, CalendarViewMode } from "@/lib/types";
-import { cn, getLocalDateKey } from "@/lib/utils";
+import { cn, getLocalDateKey, sanitizeExternalUrl } from "@/lib/utils";
 
 interface CalendarSectionProps {
   events: CalendarEventItem[];
@@ -191,28 +191,34 @@ export function CalendarSection({
             {formatEventTimeRange(ev)}
           </span>
           <div className="flex items-center gap-1.5">
-            {ev.meetLink && (
-              <a
-                href={ev.meetLink}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md bg-accent/15 hover:bg-accent/25 border border-accent/25 px-2 py-0.5 text-[11px] font-medium text-accent transition-colors"
-              >
-                <Video className="w-3 h-3" />
-                <span>Unirse</span>
-              </a>
-            )}
-            {ev.htmlLink && (
-              <a
-                href={ev.htmlLink}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="Abrir en Google Calendar"
-                className="rounded-md p-1 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
+            {(() => {
+              const safeMeet = sanitizeExternalUrl(ev.meetLink);
+              return safeMeet ? (
+                <a
+                  href={safeMeet}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md bg-accent/15 hover:bg-accent/25 border border-accent/25 px-2 py-0.5 text-[11px] font-medium text-accent transition-colors"
+                >
+                  <Video className="w-3 h-3" />
+                  <span>Unirse</span>
+                </a>
+              ) : null;
+            })()}
+            {(() => {
+              const safeHtmlLink = sanitizeExternalUrl(ev.htmlLink);
+              return safeHtmlLink ? (
+                <a
+                  href={safeHtmlLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Abrir en Google Calendar"
+                  className="rounded-md p-1 text-label-3 hover:text-label hover:bg-white/[0.06] transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              ) : null;
+            })()}
             {confirmDeleteId === ev.id ? (
               <div className="inline-flex items-center gap-1">
                 <button

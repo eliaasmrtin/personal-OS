@@ -2,7 +2,14 @@
  * Gestión segura de Google OAuth 2.0 en servidor con cookies httpOnly cifradas (AES-256-GCM).
  */
 import "server-only";
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import { cookies } from "next/headers";
 
 export const GOOGLE_OAUTH_SCOPES = [
@@ -51,9 +58,53 @@ export function getGoogleClientConfig(req?: Request): {
 function getEncryptionKey(): Buffer {
   const secret =
     process.env.GOOGLE_TOKEN_SECRET?.trim() ||
-    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
-    "personal-os-dev-fallback-secret";
+    process.env.GOOGLE_CLIENT_SECRET?.trim();
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("Falta GOOGLE_TOKEN_SECRET o GOOGLE_CLIENT_SECRET en producción.");
+    }
+    return createHash("sha256").update("personal-os-dev-fallback-secret").digest();
+  }
   return createHash("sha256").update(secret).digest();
+}
+
+const OAUTH_STATE_MAX_AGE_MS = 10 * 60 * 1000;
+
+export function createSignedOAuthState(): string {
+  const nonce = randomBytes(24).toString("base64url");
+  const tsMs = String(Date.now());
+  const payload = `${nonce}.${tsMs}`;
+  const sig = createHmac("sha256", getEncryptionKey()).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function verifySignedOAuthState(
+  state: string,
+  expectedCookieState: string,
+): boolean {
+  if (!state || !expectedCookieState) return false;
+  const stateBuf = Buffer.from(state, "utf8");
+  const expectedBuf = Buffer.from(expectedCookieState, "utf8");
+  if (stateBuf.length !== expectedBuf.length || !timingSafeEqual(stateBuf, expectedBuf)) {
+    return false;
+  }
+
+  const parts = state.split(".");
+  if (parts.length !== 3) return false;
+  const [nonce, tsStr, sig] = parts;
+  if (!nonce || !tsStr || !sig) return false;
+
+  const tsMs = Number(tsStr);
+  if (!Number.isFinite(tsMs)) return false;
+  const age = Date.now() - tsMs;
+  if (age > OAUTH_STATE_MAX_AGE_MS || age < -60_000) return false;
+
+  const expectedSig = createHmac("sha256", getEncryptionKey())
+    .update(`${nonce}.${tsStr}`)
+    .digest("base64url");
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expectedSigBuf = Buffer.from(expectedSig, "utf8");
+  return sigBuf.length === expectedSigBuf.length && timingSafeEqual(sigBuf, expectedSigBuf);
 }
 
 function encryptSession(session: GoogleTokenSession): string {
@@ -239,8 +290,10 @@ export async function getValidGoogleAccessToken(): Promise<{
 
 export async function revokeGoogleTokenBestEffort(token: string): Promise<void> {
   try {
-    await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, {
+    await fetch("https://oauth2.googleapis.com/revoke", {
       method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }).toString(),
     });
   } catch {
     // ignore revoke errors

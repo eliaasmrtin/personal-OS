@@ -2,7 +2,7 @@
 
 import { Check, ExternalLink, LoaderCircle, Send, Trash2, Undo2, X } from "lucide-react";
 import type { AIReasoningMode, AISource, ChatActionItem } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, sanitizeExternalUrl } from "@/lib/utils";
 
 export function ReasoningToggle({
   value,
@@ -221,21 +221,25 @@ export function AIMessageExtras({
             Fuentes consultadas
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {sources!.map((src) => (
-              <a
-                key={src.url}
-                href={src.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={src.title}
-                className="inline-flex items-center gap-1 rounded-md bg-surface hover:bg-elevated border border-white/[0.07] px-2 py-0.5 text-[11px] text-label-2 hover:text-label max-w-[220px] transition-colors"
-              >
-                <span className="truncate">
-                  {src.publisher || getHostname(src.url)} · {src.title}
-                </span>
-                <ExternalLink className="w-2.5 h-2.5 shrink-0 text-label-3" />
-              </a>
-            ))}
+            {sources!.map((src) => {
+              const safeUrl = sanitizeExternalUrl(src.url);
+              if (!safeUrl) return null;
+              return (
+                <a
+                  key={src.url}
+                  href={safeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={src.title}
+                  className="inline-flex items-center gap-1 rounded-md bg-surface hover:bg-elevated border border-white/[0.07] px-2 py-0.5 text-[11px] text-label-2 hover:text-label max-w-[220px] transition-colors"
+                >
+                  <span className="truncate">
+                    {src.publisher || getHostname(safeUrl)} · {src.title}
+                  </span>
+                  <ExternalLink className="w-2.5 h-2.5 shrink-0 text-label-3" />
+                </a>
+              );
+            })}
           </div>
         </div>
       )}

@@ -28,9 +28,33 @@ export function safeEqual(a: string, b: string): boolean {
 
 export async function isValidAccessCookie(value: string | undefined): Promise<boolean> {
   const expectedPassword = process.env.APP_ACCESS_PASSWORD;
-  if (!value || !expectedPassword) return false;
+  if (!value || !expectedPassword || !expectedPassword.trim()) return false;
   const expectedToken = await computeAccessToken(expectedPassword);
   return safeEqual(value, expectedToken);
+}
+
+const SECRET_COMPARE_KEY = "personal-os-secret-compare-v1";
+
+async function computeSecretHmac(secret: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(SECRET_COMPARE_KEY),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(secret));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Compara dos secretos en tiempo constante sin filtrar su longitud mediante HMAC-SHA256.
+ */
+export async function safeEqualSecret(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const [ha, hb] = await Promise.all([computeSecretHmac(a), computeSecretHmac(b)]);
+  return safeEqual(ha, hb);
 }
 
 export function sanitizeNextPath(raw: string | null): string {
@@ -57,6 +81,9 @@ export function extractBearerToken(authHeader: string | null): string {
 }
 
 export function isSecureCookieRequest(req: Request): boolean {
+  if (process.env.NODE_ENV === "production") {
+    return true;
+  }
   const forwardedProto = req.headers
     .get("x-forwarded-proto")
     ?.split(",")[0]
@@ -68,6 +95,6 @@ export function isSecureCookieRequest(req: Request): boolean {
   try {
     return new URL(req.url).protocol === "https:";
   } catch {
-    return process.env.NODE_ENV === "production";
+    return false;
   }
 }

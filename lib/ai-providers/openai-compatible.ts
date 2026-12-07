@@ -123,11 +123,16 @@ export class OpenAICompatibleProvider implements AIProvider {
   }
 
   private async postJson(payload: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
+    const timeoutSignal = AbortSignal.timeout(25_000);
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, timeoutSignal])
+      : timeoutSignal;
+
     const res = await fetch(this.endpoint, {
       method: "POST",
       headers: this.buildHeaders(),
       body: JSON.stringify(payload),
-      signal,
+      signal: combinedSignal,
     });
 
     if (!res.ok) {

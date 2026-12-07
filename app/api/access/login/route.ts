@@ -16,9 +16,9 @@ function sleep(ms: number): Promise<void> {
 
 export async function POST(req: Request) {
   const expected = process.env.APP_ACCESS_PASSWORD;
-  if (!expected) {
+  if (!expected || !expected.trim()) {
     return NextResponse.json(
-      { error: "Falta APP_ACCESS_PASSWORD en .env.local." },
+      { error: "Falta APP_ACCESS_PASSWORD en las variables de entorno." },
       { status: 503 },
     );
   }

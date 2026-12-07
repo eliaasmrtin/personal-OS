@@ -12,14 +12,14 @@ import {
   Upload,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
-import type { Repository } from "@/lib/storage";
+import { MAX_IMAGE_BYTES, type Repository } from "@/lib/storage";
 import type {
   FlashcardInput,
   OcclusionBox,
   OcclusionMode,
   Subject,
 } from "@/lib/types";
-import { cn, uid } from "@/lib/utils";
+import { cn, formatBytes, uid } from "@/lib/utils";
 
 interface ImageOcclusionModalProps {
   open: boolean;
@@ -67,6 +67,35 @@ export function ImageOcclusionModal({
   onClose,
   onCreateCards,
 }: ImageOcclusionModalProps) {
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Crear flashcards de Oclusión de Imagen"
+      subtitle="Sube o pega (Ctrl+V) un esquema, mapa o fórmula y dibuja cajas encima."
+      maxWidthClass="max-w-3xl"
+    >
+      {open && (
+        <ImageOcclusionModalBody
+          key={defaultSubjectId ?? "new"}
+          repo={repo}
+          subjects={subjects}
+          defaultSubjectId={defaultSubjectId}
+          onClose={onClose}
+          onCreateCards={onCreateCards}
+        />
+      )}
+    </Modal>
+  );
+}
+
+function ImageOcclusionModalBody({
+  repo,
+  subjects,
+  defaultSubjectId,
+  onClose,
+  onCreateCards,
+}: Omit<ImageOcclusionModalProps, "open">) {
   const [subjectId, setSubjectId] = useState(defaultSubjectId ?? subjects[0]?.id ?? "");
   const [caption, setCaption] = useState("");
   const [tagsRaw, setTagsRaw] = useState("");
@@ -84,10 +113,17 @@ export function ImageOcclusionModal({
 
   const stageRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewUrlRef = useRef<string | null>(null);
 
   const loadImageFile = useCallback((file: File | Blob) => {
     if (!file.type.startsWith("image/")) {
       setError("El archivo seleccionado no es una imagen válida.");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setError(
+        `La imagen (${formatBytes(file.size)}) supera el límite de 15 MB.`,
+      );
       return;
     }
     setError(null);
@@ -96,31 +132,23 @@ export function ImageOcclusionModal({
     setSelectedId(null);
     setPreviewUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
-      return URL.createObjectURL(file);
+      const next = URL.createObjectURL(file);
+      previewUrlRef.current = next;
+      return next;
     });
   }, []);
 
   useEffect(() => {
-    if (!open) return;
-    setSubjectId(defaultSubjectId ?? subjects[0]?.id ?? "");
-    setCaption("");
-    setTagsRaw("");
-    setMode("hide_all_guess_one");
-    setImageFile(null);
-    setBoxes([]);
-    setSelectedId(null);
-    setDrag(null);
-    setError(null);
-    setNaturalSize(null);
-    setPreviewUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return null;
-    });
-  }, [open, defaultSubjectId, subjects]);
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Pegar imagen con Ctrl+V / Cmd+V mientras el modal está abierto
   useEffect(() => {
-    if (!open) return;
     function onPaste(e: ClipboardEvent) {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -137,11 +165,11 @@ export function ImageOcclusionModal({
     }
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [open, loadImageFile]);
+  }, [loadImageFile]);
 
   // Borrar caja seleccionada con Supr / Backspace (cuando no escribe en un input)
   useEffect(() => {
-    if (!open || !selectedId) return;
+    if (!selectedId) return;
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
       if (
@@ -158,7 +186,7 @@ export function ImageOcclusionModal({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, selectedId]);
+  }, [selectedId]);
 
   function getRelativePct(clientX: number, clientY: number): { x: number; y: number } {
     const el = stageRef.current;
@@ -354,14 +382,7 @@ export function ImageOcclusionModal({
       : null;
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Crear flashcards de Oclusión de Imagen"
-      subtitle="Sube o pega (Ctrl+V) un esquema, mapa o fórmula y dibuja cajas encima."
-      maxWidthClass="max-w-3xl"
-    >
-      <div className="space-y-4">
+    <div className="space-y-4">
         {/* Configuración superior */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
@@ -640,6 +661,5 @@ export function ImageOcclusionModal({
           </div>
         </div>
       </div>
-    </Modal>
   );
 }

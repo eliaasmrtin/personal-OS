@@ -109,8 +109,23 @@ function BriefingSettingsForm({
       setError("La URL del feed RSS no es válida.");
       return;
     }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      setError("La URL debe empezar por http:// o https://.");
+    if (parsed.protocol !== "https:") {
+      setError("La URL del feed RSS debe usar protocolo seguro https://.");
+      return;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    const m172 = host.match(/^172\.(\d+)\./);
+    const isPrivate172 = Boolean(m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31);
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host === "::1" ||
+      /^127\.|^10\.|^192\.168\.|^0\.|^169\.254\./.test(host) ||
+      isPrivate172
+    ) {
+      setError("No se permiten direcciones locales o privadas en feeds RSS.");
       return;
     }
 

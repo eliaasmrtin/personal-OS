@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import {
+  createSignedOAuthState,
   getGoogleClientConfig,
   GOOGLE_OAUTH_SCOPES,
   isGoogleOAuthConfigured,
@@ -22,7 +22,7 @@ export async function GET(req: Request) {
   if (origin !== redirectOrigin) {
     return NextResponse.redirect(new URL("/agenda", redirectOrigin));
   }
-  const state = randomBytes(24).toString("base64url");
+  const state = createSignedOAuthState();
   await setOAuthStateCookie(state);
 
   const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");

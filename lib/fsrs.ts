@@ -56,7 +56,7 @@ function round4(v: number): number {
 
 /** Probabilidad de recuerdo R(t, S) tras `elapsedDays` días. */
 export function forgettingCurve(elapsedDays: number, stability: number): number {
-  if (stability <= 0) return 0;
+  if (!Number.isFinite(elapsedDays) || !Number.isFinite(stability) || stability <= 0) return 0;
   return Math.pow(1 + (FACTOR * Math.max(0, elapsedDays)) / stability, DECAY);
 }
 
@@ -154,20 +154,23 @@ export function scheduleFSRS(
   rating: FlashcardRating,
   now = new Date(),
 ): FSRSScheduleResult {
-  const nowMs = now.getTime();
-  const elapsedDays = card.lastReview
-    ? Math.max(0, (nowMs - new Date(card.lastReview).getTime()) / MS_PER_DAY)
+  const rawNowMs = now.getTime();
+  const nowMs = Number.isFinite(rawNowMs) ? rawNowMs : Date.now();
+  const lastRevMs = card.lastReview ? new Date(card.lastReview).getTime() : Number.NaN;
+  const elapsedDays = Number.isFinite(lastRevMs)
+    ? Math.max(0, (nowMs - lastRevMs) / MS_PER_DAY)
     : 0;
 
-  let stability = card.stability;
-  let difficulty = card.difficulty;
-  let reps = card.reps + 1;
-  let lapses = card.lapses;
+  let stability = Number.isFinite(card.stability) && card.stability > 0 ? card.stability : 0;
+  let difficulty = Number.isFinite(card.difficulty) && card.difficulty > 0 ? card.difficulty : 0;
+  const prevReps = Number.isFinite(card.reps) && card.reps >= 0 ? card.reps : 0;
+  const reps = prevReps + 1;
+  let lapses = Number.isFinite(card.lapses) && card.lapses >= 0 ? card.lapses : 0;
   let state: FlashcardState = card.state;
   let dueMs = nowMs;
   let intervalMinutes = 10;
 
-  if (card.state === "new" || card.reps === 0) {
+  if (card.state === "new" || prevReps === 0) {
     stability = initStability(rating);
     difficulty = initDifficulty(rating);
 
@@ -242,7 +245,7 @@ export function scheduleFSRS(
         // Hard: ligeramente menor o igual que Good, mínimo 1 día
         days = Math.max(1, Math.min(goodDays, Math.round(goodDays * 0.85) || 1));
       } else if (rating === 4) {
-        days = Math.max(goodDays + 1, nextIntervalDays(stability));
+        days = clamp(Math.max(goodDays + 1, nextIntervalDays(stability)), 1, MAX_INTERVAL_DAYS);
       }
       intervalMinutes = days * 24 * 60;
       dueMs = nowMs + days * MS_PER_DAY;
@@ -284,5 +287,7 @@ export function previewFSRSRatings(
 export function isCardDue(card: Pick<Flashcard, "dueAt" | "state" | "archived">, now = new Date()): boolean {
   if (card.archived) return false;
   if (card.state === "new") return true;
-  return new Date(card.dueAt).getTime() <= now.getTime();
+  const dueMs = new Date(card.dueAt).getTime();
+  if (!Number.isFinite(dueMs)) return true;
+  return dueMs <= now.getTime();
 }

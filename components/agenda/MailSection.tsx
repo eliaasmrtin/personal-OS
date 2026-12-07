@@ -21,7 +21,7 @@ import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { Modal } from "@/components/ui/Modal";
 import { consumeAIStream } from "@/lib/ai-client";
 import type { EmailMessageItem, MailFilter, SendEmailInput } from "@/lib/types";
-import { cn, formatRelative } from "@/lib/utils";
+import { cn, formatRelative, sanitizeExternalUrl } from "@/lib/utils";
 
 interface MailSectionProps {
   emails: EmailMessageItem[];
@@ -598,15 +598,20 @@ export function MailSection({
                     </button>
                   )}
 
-                  <a
-                    href={selectedEmail.gmailUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-elevated hover:bg-elevated-2 border border-white/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label transition-colors"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Abrir en Gmail</span>
-                  </a>
+                  {(() => {
+                    const safeGmailUrl = sanitizeExternalUrl(selectedEmail.gmailUrl);
+                    return safeGmailUrl ? (
+                      <a
+                        href={safeGmailUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-elevated hover:bg-elevated-2 border border-white/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Abrir en Gmail</span>
+                      </a>
+                    ) : null;
+                  })()}
 
                   <button
                     type="button"

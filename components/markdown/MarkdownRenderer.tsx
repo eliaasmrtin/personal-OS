@@ -5,7 +5,7 @@ import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { cn } from "@/lib/utils";
+import { cn, sanitizeExternalUrl } from "@/lib/utils";
 
 interface MarkdownRendererProps {
   content: string;
@@ -28,11 +28,24 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
         // @ts-expect-error -- rehype-katex tuple plugin options typing
         rehypePlugins={REHYPE_PLUGINS}
         components={{
-          a: ({ href, children, ...props }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
-              {children}
-            </a>
-          ),
+          a: ({ href, children, ...props }) => {
+            if (href && (href.startsWith("#") || (href.startsWith("/") && !href.startsWith("//")))) {
+              return (
+                <a href={href} {...props}>
+                  {children}
+                </a>
+              );
+            }
+            const safeHref = sanitizeExternalUrl(href);
+            if (!safeHref) {
+              return <span>{children}</span>;
+            }
+            return (
+              <a href={safeHref} target="_blank" rel="noopener noreferrer" {...props}>
+                {children}
+              </a>
+            );
+          },
         }}
       >
         {content}

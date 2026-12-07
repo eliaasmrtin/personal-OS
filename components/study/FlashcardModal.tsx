@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Eye, PenLine, Tag } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import type { Flashcard, FlashcardInput, FlashcardPatch, Subject } from "@/lib/types";
@@ -26,33 +26,47 @@ export function FlashcardModal({
   onCreate,
   onUpdate,
 }: FlashcardModalProps) {
-  const [subjectId, setSubjectId] = useState(defaultSubjectId ?? subjects[0]?.id ?? "");
-  const [front, setFront] = useState("");
-  const [back, setBack] = useState("");
-  const [parentContext, setParentContext] = useState("");
-  const [tagsRaw, setTagsRaw] = useState("");
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={editing ? "Editar flashcard" : "Nueva flashcard manual"}
+      subtitle="Soporta Markdown y fórmulas LaTeX ($...$ y $$...$$)."
+      maxWidthClass="max-w-xl"
+    >
+      {open && (
+        <FlashcardModalForm
+          key={editing?.id ?? `new:${defaultSubjectId ?? ""}`}
+          subjects={subjects}
+          defaultSubjectId={defaultSubjectId}
+          editing={editing}
+          onClose={onClose}
+          onCreate={onCreate}
+          onUpdate={onUpdate}
+        />
+      )}
+    </Modal>
+  );
+}
+
+function FlashcardModalForm({
+  subjects,
+  defaultSubjectId,
+  editing,
+  onClose,
+  onCreate,
+  onUpdate,
+}: Omit<FlashcardModalProps, "open">) {
+  const [subjectId, setSubjectId] = useState(
+    editing?.subjectId ?? defaultSubjectId ?? subjects[0]?.id ?? "",
+  );
+  const [front, setFront] = useState(editing?.front ?? "");
+  const [back, setBack] = useState(editing?.back ?? "");
+  const [parentContext, setParentContext] = useState(editing?.parentContext ?? "");
+  const [tagsRaw, setTagsRaw] = useState(() => (editing ? editing.tags.join(", ") : ""));
   const [preview, setPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setPreview(false);
-    if (editing) {
-      setSubjectId(editing.subjectId);
-      setFront(editing.front);
-      setBack(editing.back);
-      setParentContext(editing.parentContext);
-      setTagsRaw(editing.tags.join(", "));
-    } else {
-      setSubjectId(defaultSubjectId ?? subjects[0]?.id ?? "");
-      setFront("");
-      setBack("");
-      setParentContext("");
-      setTagsRaw("");
-    }
-  }, [open, editing, defaultSubjectId, subjects]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -99,14 +113,7 @@ export function FlashcardModal({
   }
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={editing ? "Editar flashcard" : "Nueva flashcard manual"}
-      subtitle="Soporta Markdown y fórmulas LaTeX ($...$ y $$...$$)."
-      maxWidthClass="max-w-xl"
-    >
-      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-[12px] font-medium text-label-2 mb-1.5">Asignatura</label>
@@ -242,6 +249,5 @@ export function FlashcardModal({
           </button>
         </div>
       </form>
-    </Modal>
   );
 }

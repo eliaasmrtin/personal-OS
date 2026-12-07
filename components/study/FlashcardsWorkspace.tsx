@@ -202,17 +202,24 @@ export function FlashcardsWorkspace({
     if (!autoStartDue || autoStartedRef.current) return;
     const due = flashcards.filter((c) => isCardDue(c));
     autoStartedRef.current = true;
-    onAutoStartConsumed?.();
-    if (due.length > 0) {
-      const sorted = [...due].sort((a, b) => {
-        const aIsNew = a.state === "new" ? 1 : 0;
-        const bIsNew = b.state === "new" ? 1 : 0;
-        if (aIsNew !== bIsNew) return aIsNew - bIsNew;
-        return a.dueAt.localeCompare(b.dueAt);
-      });
-      setReviewQueue({ cards: sorted, title: "Todo pendiente hoy" });
-      onReviewModeChange(true);
-    }
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      onAutoStartConsumed?.();
+      if (due.length > 0) {
+        const sorted = [...due].sort((a, b) => {
+          const aIsNew = a.state === "new" ? 1 : 0;
+          const bIsNew = b.state === "new" ? 1 : 0;
+          if (aIsNew !== bIsNew) return aIsNew - bIsNew;
+          return a.dueAt.localeCompare(b.dueAt);
+        });
+        setReviewQueue({ cards: sorted, title: "Todo pendiente hoy" });
+        onReviewModeChange(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [autoStartDue, flashcards, onAutoStartConsumed, onReviewModeChange]);
 
   // Pantalla de repaso en Modo Enfoque total

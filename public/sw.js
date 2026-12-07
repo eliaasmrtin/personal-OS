@@ -1,10 +1,19 @@
-const CACHE_NAME = "personal-os-v2";
+const CACHE_NAME = "personal-os-v3";
 const PRECACHE_URLS = [
   "/manifest.json",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/icons/apple-touch-icon.png",
 ];
+
+function isPublicStaticAsset(pathname) {
+  return (
+    pathname === "/manifest.json" ||
+    pathname === "/favicon.ico" ||
+    pathname.startsWith("/icons/") ||
+    pathname.startsWith("/_next/static/")
+  );
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -31,7 +40,21 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/") || url.pathname.includes("webpack-hmr")) return;
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/login" ||
+    url.pathname.startsWith("/login/") ||
+    url.pathname.includes("webpack-hmr") ||
+    url.searchParams.has("_rsc") ||
+    request.headers.has("RSC") ||
+    request.headers.has("Next-Router-Prefetch")
+  ) {
+    return;
+  }
+
+  if (!isPublicStaticAsset(url.pathname)) {
+    return;
+  }
 
   event.respondWith(
     fetch(request)

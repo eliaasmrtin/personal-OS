@@ -25,7 +25,7 @@ import type {
   BriefingQuickAction,
   ChatMessage,
 } from "@/lib/types";
-import { cn, uid } from "@/lib/utils";
+import { cn, sanitizeExternalUrl, uid } from "@/lib/utils";
 
 interface BriefingAIPanelProps {
   selectedNews: BriefingNewsItem | null;
@@ -242,17 +242,20 @@ export function BriefingAIPanel({
           <span className="text-[10.5px] font-mono uppercase tracking-wider text-label-3">
             Contexto en foco
           </span>
-          {selectedNews && (
-            <a
-              href={selectedNews.urlOriginal}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] text-accent hover:text-accent-hover transition-colors"
-            >
-              <span>Fuente</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
-          )}
+          {(() => {
+            const safeUrl = sanitizeExternalUrl(selectedNews?.urlOriginal);
+            return safeUrl ? (
+              <a
+                href={safeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] text-accent hover:text-accent-hover transition-colors"
+              >
+                <span>Fuente</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            ) : null;
+          })()}
         </div>
 
         <select

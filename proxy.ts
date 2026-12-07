@@ -4,14 +4,18 @@ import {
   ACCESS_COOKIE,
   extractBearerToken,
   isValidAccessCookie,
-  safeEqual,
+  safeEqualSecret,
   sanitizeNextPath,
 } from "@/lib/access-gate";
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
-  if (pathname === "/api/access/login") {
+  if (
+    pathname === "/api/access/login" ||
+    pathname === "/api/access/logout" ||
+    pathname === "/api/google/callback"
+  ) {
     return NextResponse.next();
   }
 
@@ -30,8 +34,8 @@ export async function proxy(request: NextRequest) {
       const headerSecret = request.headers.get("x-cron-secret")?.trim() ?? "";
       const bearer = extractBearerToken(request.headers.get("authorization"));
       if (
-        (headerSecret && safeEqual(headerSecret, expected)) ||
-        (bearer && safeEqual(bearer, expected))
+        (headerSecret && (await safeEqualSecret(headerSecret, expected))) ||
+        (bearer && (await safeEqualSecret(bearer, expected)))
       ) {
         return NextResponse.next();
       }

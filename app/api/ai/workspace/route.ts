@@ -6,7 +6,13 @@ import {
   WORKSPACE_QUICK_ACTIONS,
   WORKSPACE_SYSTEM_PROMPT,
 } from "@/lib/agenda-prompts";
-import { completeChat, getAIProvider, toNDJSONStream, type AIMessage } from "@/lib/ai";
+import {
+  completeChat,
+  getAIProvider,
+  sanitizeAIErrorMessage,
+  toNDJSONStream,
+  type AIMessage,
+} from "@/lib/ai";
 import { tryHandleWorkspaceDataTool, WORKSPACE_DATA_TOOLS } from "@/lib/ai-action-tools";
 import type {
   CalendarEventInput,
@@ -92,7 +98,7 @@ export async function POST(req: Request) {
     provider = getAIProvider();
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Proveedor de IA no disponible." },
+      { error: sanitizeAIErrorMessage(err) || "Proveedor de IA no disponible." },
       { status: 500 },
     );
   }
@@ -175,7 +181,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ event });
     } catch (err) {
       return NextResponse.json(
-        { error: err instanceof Error ? err.message : "Error al interpretar el evento." },
+        { error: sanitizeAIErrorMessage(err) || "Error al interpretar el evento." },
         { status: 500 },
       );
     }

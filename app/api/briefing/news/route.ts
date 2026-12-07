@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { extractBearerToken, safeEqual } from "@/lib/access-gate";
-import { completeChat, getAIProvider, getLastUsedAI } from "@/lib/ai";
+import { extractBearerToken, safeEqualSecret } from "@/lib/access-gate";
+import { completeChat, getAIProvider, getLastUsedAI, sanitizeAIErrorMessage } from "@/lib/ai";
 import {
   DEFAULT_BRIEFING_PREFERENCES,
   normalizeBriefingCategory,
@@ -186,10 +186,10 @@ function mapAICurationToBriefing(params: {
   };
 }
 
-function authorizeCronIfPresent(req: Request): {
+async function authorizeCronIfPresent(req: Request): Promise<{
   isCron: boolean;
   authorized: boolean;
-} {
+}> {
   const url = new URL(req.url);
   const headerSecret = req.headers.get("x-cron-secret")?.trim() ?? "";
   const bearer = extractBearerToken(req.headers.get("authorization"));
@@ -200,12 +200,12 @@ function authorizeCronIfPresent(req: Request): {
   const expected = process.env.CRON_SECRET?.trim();
 
   if (!isCron) return { isCron: false, authorized: true };
-  if (!expected) return { isCron: true, authorized: true };
+  if (!expected) return { isCron: true, authorized: false };
   return {
     isCron: true,
     authorized:
-      (Boolean(headerSecret) && safeEqual(headerSecret, expected)) ||
-      (Boolean(bearer) && safeEqual(bearer, expected)),
+      (Boolean(headerSecret) && (await safeEqualSecret(headerSecret, expected))) ||
+      (Boolean(bearer) && (await safeEqualSecret(bearer, expected))),
   };
 }
 
@@ -290,7 +290,7 @@ async function generateBriefing(params: {
         });
     }
   } catch (err) {
-    const detail = err instanceof Error ? err.message : "Error de IA";
+    const detail = sanitizeAIErrorMessage(err);
     result = buildRssFallbackBriefing({
       date,
       harvest,
@@ -307,7 +307,7 @@ async function generateBriefing(params: {
 }
 
 export async function GET(req: Request) {
-  const cron = authorizeCronIfPresent(req);
+  const cron = await authorizeCronIfPresent(req);
   if (!cron.authorized) {
     return NextResponse.json({ error: "x-cron-secret inválido." }, { status: 401 });
   }
@@ -330,7 +330,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const cron = authorizeCronIfPresent(req);
+  const cron = await authorizeCronIfPresent(req);
   if (!cron.authorized) {
     return NextResponse.json({ error: "x-cron-secret inválido." }, { status: 401 });
   }

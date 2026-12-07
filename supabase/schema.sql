@@ -11,6 +11,7 @@ create extension if not exists "pgcrypto";
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
+set search_path = ''
 as $$
 begin
   new.updated_at = now();
@@ -110,7 +111,9 @@ create policy "pdfs_insert_own" on storage.objects
 
 drop policy if exists "pdfs_update_own" on storage.objects;
 create policy "pdfs_update_own" on storage.objects
-  for update using (bucket_id = 'pdfs' and (storage.foldername(name))[1] = auth.uid()::text);
+  for update
+  using (bucket_id = 'pdfs' and (storage.foldername(name))[1] = auth.uid()::text)
+  with check (bucket_id = 'pdfs' and (storage.foldername(name))[1] = auth.uid()::text);
 
 drop policy if exists "pdfs_delete_own" on storage.objects;
 create policy "pdfs_delete_own" on storage.objects
@@ -410,7 +413,9 @@ create policy "flashcard_images_insert_own" on storage.objects
 
 drop policy if exists "flashcard_images_update_own" on storage.objects;
 create policy "flashcard_images_update_own" on storage.objects
-  for update using (bucket_id = 'flashcard-images' and (storage.foldername(name))[1] = auth.uid()::text);
+  for update
+  using (bucket_id = 'flashcard-images' and (storage.foldername(name))[1] = auth.uid()::text)
+  with check (bucket_id = 'flashcard-images' and (storage.foldername(name))[1] = auth.uid()::text);
 
 drop policy if exists "flashcard_images_delete_own" on storage.objects;
 create policy "flashcard_images_delete_own" on storage.objects

@@ -7,6 +7,7 @@ import type { AIToolDefinition, AIToolHandlerResult } from "./ai";
 import { formatEur, formatNativePrice, formatPct } from "./finance-catalog";
 import { fetchAssetDetail, searchMarketAssets } from "./finance-quotes";
 import type { AISource } from "./types";
+import { safeFetchPublicUrl } from "./url-security";
 
 interface SearchHit {
   title: string;
@@ -183,20 +184,6 @@ async function searchYahooNews(query: string): Promise<SearchHit[]> {
   return hits;
 }
 
-function isBlockedHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  if (h === "localhost" || h.endsWith(".local") || h.endsWith(".internal") || h === "::1" || h === "[::1]") {
-    return true;
-  }
-  if (/^127\.|^10\.|^192\.168\.|^0\.|^169\.254\./.test(h)) return true;
-  const m172 = h.match(/^172\.(\d+)\./);
-  if (m172) {
-    const second = Number(m172[1]);
-    if (second >= 16 && second <= 31) return true;
-  }
-  return false;
-}
-
 async function runWebSearch(query: string, scope: string): Promise<AIToolHandlerResult> {
   const tasks: Promise<SearchHit[]>[] = [
     searchGoogleNews(query),
@@ -244,27 +231,19 @@ async function runWebSearch(query: string, scope: string): Promise<AIToolHandler
 }
 
 async function runReadWebpage(rawUrl: string): Promise<AIToolHandlerResult> {
-  let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return { result: { error: "URL inválida." } };
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { result: { error: "Solo se permiten URLs http o https." } };
-  }
-  if (isBlockedHost(parsed.hostname)) {
-    return { result: { error: "Host local o privado no permitido." } };
-  }
-
-  try {
-    const res = await fetch(parsed.toString(), {
+    const { res, finalUrl, buffer } = await safeFetchPublicUrl(rawUrl, {
       headers: { "User-Agent": UA, Accept: "text/html,text/plain;q=0.9" },
-      signal: AbortSignal.timeout(5500),
+      timeoutMs: 5500,
+      maxBytes: 1_500_000,
+      requireHttps: true,
     });
-    if (!res.ok) return { result: { error: `HTTP ${res.status} al leer ${parsed.hostname}` } };
-    const html = await res.text();
-    const title = decodeXmlEntities(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? parsed.hostname);
+    const finalParsed = new URL(finalUrl);
+    if (!res.ok) return { result: { error: `HTTP ${res.status} al leer ${finalParsed.hostname}` } };
+    const html = new TextDecoder("utf-8").decode(buffer);
+    const title = decodeXmlEntities(
+      html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? finalParsed.hostname,
+    );
     const cleaned = html
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
       .replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -275,9 +254,9 @@ async function runReadWebpage(rawUrl: string): Promise<AIToolHandlerResult> {
       .slice(0, 7500);
 
     return {
-      statusLabel: `Leyendo ${parsed.hostname}…`,
-      sources: [{ title, url: parsed.toString(), publisher: parsed.hostname }],
-      result: { url: parsed.toString(), title, content: cleaned },
+      statusLabel: `Leyendo ${finalParsed.hostname}…`,
+      sources: [{ title, url: finalUrl, publisher: finalParsed.hostname }],
+      result: { url: finalUrl, title, content: cleaned },
     };
   } catch (err) {
     return {

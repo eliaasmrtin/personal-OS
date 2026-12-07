@@ -218,6 +218,67 @@ function extractClozes(text: string): ClozeMatch[] {
   return matches;
 }
 
+/**
+ * Cuenta los delimitadores `$$` no escapados fuera de código inline en una línea.
+ */
+function countUnescapedDisplayMath(line: string): number {
+  let count = 0;
+  let inInlineCode = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (!inInlineCode && ch === "\\" && i + 1 < line.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      inInlineCode = !inInlineCode;
+      continue;
+    }
+    if (!inInlineCode && ch === "$" && line[i + 1] === "$") {
+      count += 1;
+      i += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Indica si la posición `targetIndex` cae dentro de `$...$` o `$$...$$`.
+ */
+function isInsideMathAt(text: string, targetIndex: number): boolean {
+  let inInlineCode = false;
+  let inDisplayMath = false;
+  let inInlineMath = false;
+
+  for (let i = 0; i < targetIndex && i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (!inInlineCode && ch === "\\" && i + 1 < text.length) {
+      i += 1;
+      continue;
+    }
+    if (!inInlineMath && !inDisplayMath && ch === "`") {
+      inInlineCode = !inInlineCode;
+      continue;
+    }
+    if (!inInlineCode && ch === "$") {
+      if (next === "$") {
+        if (!inInlineMath) {
+          inDisplayMath = !inDisplayMath;
+          i += 1;
+          continue;
+        }
+      } else if (!inDisplayMath) {
+        inInlineMath = !inInlineMath;
+        continue;
+      }
+    }
+  }
+
+  return inDisplayMath || inInlineMath;
+}
+
 /** Construye anverso y reverso para un grupo concreto de Cloze. */
 function buildClozeCard(
   text: string,
@@ -233,10 +294,16 @@ function buildClozeCard(
     back += text.slice(cursor, m.start);
 
     if (m.groupId === targetGroupId) {
-      front += `\`${CLOZE_BLANK_TOKEN}\``;
-      // En el reverso destacamos la respuesta; si contiene $ o $$ no envolvemos en ** para no romper KaTeX
-      const hasMath = m.answer.includes("$");
-      back += hasMath ? m.answer : `**${m.answer}**`;
+      const inMath = isInsideMathAt(text, m.start);
+      if (inMath) {
+        front += `\\text{${CLOZE_BLANK_TOKEN}}`;
+        back += m.answer;
+      } else {
+        front += `\`${CLOZE_BLANK_TOKEN}\``;
+        // En el reverso destacamos la respuesta; si contiene $ o $$ no envolvemos en ** para no romper KaTeX
+        const hasMath = m.answer.includes("$");
+        back += hasMath ? m.answer : `**${m.answer}**`;
+      }
     } else {
       front += m.answer;
       back += m.answer;
@@ -338,12 +405,18 @@ export function parseRemNoteMarkdown(markdown: string, noteId = "note"): ParsedF
     }
     if (inFence) continue;
 
-    // Control de bloques LaTeX multilínea $$ ... $$
-    if (trimmed === "$$") {
-      inDisplayMathBlock = !inDisplayMathBlock;
+    // Control de bloques LaTeX multilínea $$ ... $$ (soporta delimitadores solos o con contenido)
+    const displayMathTokens = countUnescapedDisplayMath(rawLine);
+    if (inDisplayMathBlock) {
+      if (trimmed === "$$" || displayMathTokens % 2 === 1) {
+        inDisplayMathBlock = false;
+      }
       continue;
     }
-    if (inDisplayMathBlock) continue;
+    if (trimmed === "$$" || displayMathTokens % 2 === 1) {
+      inDisplayMathBlock = true;
+      continue;
+    }
 
     // Línea vacía: limpia pila de viñetas
     if (!trimmed) {

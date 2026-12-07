@@ -119,6 +119,9 @@ export interface Repository {
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
+/** Límite seguro de PDF sin codificar (~4,0 MB en base64) bajo el tope de 4,5 MB en funciones Vercel. */
+export const MAX_AI_PDF_BYTES = 3 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 export function isSupabaseConfigured(): boolean {
   return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);

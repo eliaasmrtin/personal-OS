@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { getAIProvider, toNDJSONStream, type AIAttachment, type AIMessage } from "@/lib/ai";
+import {
+  getAIProvider,
+  sanitizeAIErrorMessage,
+  toNDJSONStream,
+  type AIAttachment,
+  type AIMessage,
+} from "@/lib/ai";
 import { STUDY_DATA_TOOLS, tryHandleStudyDataTool } from "@/lib/ai-action-tools";
 import { tryHandleWebTool, WEB_TOOL_DEFINITIONS } from "@/lib/ai-web-tools";
 import { actionInstruction, STUDY_SYSTEM_PROMPT } from "@/lib/study-prompts";
@@ -16,7 +22,7 @@ export async function POST(req: Request) {
     provider = getAIProvider();
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Proveedor de IA no disponible." },
+      { error: sanitizeAIErrorMessage(err) || "Proveedor de IA no disponible." },
       { status: 500 },
     );
   }
@@ -76,6 +82,15 @@ export async function POST(req: Request) {
 
   const attachments: AIAttachment[] = [];
   if (body.pdf?.base64) {
+    if (body.pdf.base64.length > 4_200_000) {
+      return NextResponse.json(
+        {
+          error:
+            "El PDF supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel). Copia los fragmentos clave al apunte o al chat.",
+        },
+        { status: 413 },
+      );
+    }
     attachments.push({
       kind: "pdf",
       name: body.pdf.name || "documento.pdf",

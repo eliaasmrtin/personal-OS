@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Check,
   CheckSquare,
@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
-import type { Repository } from "@/lib/storage";
+import { MAX_AI_PDF_BYTES, type Repository } from "@/lib/storage";
 import type {
   FlashcardInput,
   FlashcardsAIResponse,
@@ -22,7 +22,7 @@ import type {
   PdfDocument,
   Subject,
 } from "@/lib/types";
-import { blobToBase64, cn } from "@/lib/utils";
+import { blobToBase64, cn, formatBytes } from "@/lib/utils";
 import { FlashcardContent } from "./FlashcardContent";
 
 interface AIFlashcardsModalProps {
@@ -48,6 +48,45 @@ export function AIFlashcardsModal({
   onInsertIntoNote,
   onSaveToDeck,
 }: AIFlashcardsModalProps) {
+  const sourceLabel = pdf
+    ? `PDF: ${pdf.name}`
+    : note
+      ? `Apunte: ${note.title}`
+      : "Material seleccionado";
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Generar flashcards RemNote con IA"
+      subtitle={sourceLabel}
+      maxWidthClass="max-w-2xl"
+    >
+      {open && (
+        <AIFlashcardsModalBody
+          key={`${note?.id ?? ""}:${pdf?.id ?? ""}`}
+          repo={repo}
+          subject={subject}
+          note={note}
+          pdf={pdf}
+          onClose={onClose}
+          onInsertIntoNote={onInsertIntoNote}
+          onSaveToDeck={onSaveToDeck}
+        />
+      )}
+    </Modal>
+  );
+}
+
+function AIFlashcardsModalBody({
+  repo,
+  subject,
+  note,
+  pdf,
+  onClose,
+  onInsertIntoNote,
+  onSaveToDeck,
+}: Omit<AIFlashcardsModalProps, "open">) {
   const [count, setCount] = useState(10);
   const [focus, setFocus] = useState("");
   const [loading, setLoading] = useState(false);
@@ -56,15 +95,6 @@ export function AIFlashcardsModal({
   const [blocks, setBlocks] = useState<GeneratedFlashcardBlock[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [providerMeta, setProviderMeta] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setBlocks([]);
-    setSelectedIds(new Set());
-    setProviderMeta(null);
-    setFocus("");
-  }, [open, note?.id, pdf?.id]);
 
   const parsedByBlock = useMemo(() => {
     const map = new Map<string, ReturnType<typeof parseRemNoteMarkdown>>();
@@ -94,7 +124,17 @@ export function AIFlashcardsModal({
     try {
       let pdfPayload: { name: string; base64: string } | null = null;
       if (pdf) {
+        if (pdf.size > MAX_AI_PDF_BYTES) {
+          throw new Error(
+            `"${pdf.name}" (${formatBytes(pdf.size)}) supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel). Prueba a copiar los fragmentos clave en un apunte.`,
+          );
+        }
         const blob = await repo.getPdfBlob(pdf);
+        if (blob.size > MAX_AI_PDF_BYTES) {
+          throw new Error(
+            `"${pdf.name}" (${formatBytes(blob.size)}) supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel).`,
+          );
+        }
         const base64 = await blobToBase64(blob);
         pdfPayload = { name: pdf.name, base64 };
       }
@@ -111,6 +151,11 @@ export function AIFlashcardsModal({
         }),
       });
 
+      if (res.status === 413) {
+        throw new Error(
+          "El PDF supera el límite de 4,5 MB por petición en Vercel (máximo ~3 MB sin codificar). Copia el texto relevante en un apunte.",
+        );
+      }
       const data = (await res.json()) as FlashcardsAIResponse & { error?: string };
       if (!res.ok) {
         throw new Error(data.error || "No se pudieron generar las flashcards.");
@@ -182,21 +227,8 @@ export function AIFlashcardsModal({
     }
   }
 
-  const sourceLabel = pdf
-    ? `PDF: ${pdf.name}`
-    : note
-      ? `Apunte: ${note.title}`
-      : "Material seleccionado";
-
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Generar flashcards RemNote con IA"
-      subtitle={sourceLabel}
-      maxWidthClass="max-w-2xl"
-    >
-      <div className="space-y-4">
+    <div className="space-y-4">
         {/* Configuración de generación */}
         <div className="rounded-xl bg-surface border border-white/[0.07] p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -378,6 +410,5 @@ export function AIFlashcardsModal({
           </div>
         )}
       </div>
-    </Modal>
   );
 }

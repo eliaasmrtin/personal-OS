@@ -17,7 +17,7 @@ import {
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { AIMessageExtras, ReasoningToggle } from "@/components/ui/AIMessageExtras";
 import { consumeAIStream } from "@/lib/ai-client";
-import type { Repository } from "@/lib/storage";
+import { MAX_AI_PDF_BYTES, type Repository } from "@/lib/storage";
 import { QUICK_ACTIONS } from "@/lib/study-prompts";
 import type {
   AIReasoningMode,
@@ -30,7 +30,7 @@ import type {
   StudyAction,
   StudyRequestBody,
 } from "@/lib/types";
-import { blobToBase64, cn, uid } from "@/lib/utils";
+import { blobToBase64, cn, formatBytes, uid } from "@/lib/utils";
 
 export interface ExecutedActionResult {
   detail?: string;
@@ -213,12 +213,17 @@ export function AIPanel({
     try {
       let pdfPayload: StudyRequestBody["pdf"] = null;
       if (selectedPdf) {
-        if (selectedPdf.size > 18 * 1024 * 1024) {
+        if (selectedPdf.size > MAX_AI_PDF_BYTES) {
           throw new Error(
-            `"${selectedPdf.name}" supera el límite de 18 MB para envío directo.`,
+            `"${selectedPdf.name}" (${formatBytes(selectedPdf.size)}) supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel). El PDF sigue disponible en el visor; puedes copiar fragmentos al chat o al apunte.`,
           );
         }
         const blob = await repo.getPdfBlob(selectedPdf);
+        if (blob.size > MAX_AI_PDF_BYTES) {
+          throw new Error(
+            `"${selectedPdf.name}" (${formatBytes(blob.size)}) supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel).`,
+          );
+        }
         pdfPayload = { name: selectedPdf.name, base64: await blobToBase64(blob) };
       }
 
@@ -244,6 +249,11 @@ export function AIPanel({
       });
 
       if (!res.ok) {
+        if (res.status === 413) {
+          throw new Error(
+            "El archivo adjunto supera el límite de 4,5 MB por petición en Vercel (máximo ~3 MB de PDF). Prueba a seleccionar menos texto o copiar fragmentos clave.",
+          );
+        }
         const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(errJson?.error || `Error ${res.status} del servidor.`);
       }

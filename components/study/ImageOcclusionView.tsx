@@ -32,7 +32,6 @@ export function ImageOcclusionView({
     let active = true;
     const hit = imageUrlCache.get(data.imageRef);
     if (hit) {
-      setLoaded({ ref: data.imageRef, url: hit, error: null });
       return;
     }
 

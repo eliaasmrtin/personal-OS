@@ -10,6 +10,7 @@ import type {
   BriefingPreferencesInput,
   DailyBriefingInput,
 } from "./types";
+import { isBlockedHostname, safeFetchPublicUrl } from "./url-security";
 
 const UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) PersonalOS/3.0 Safari/537.36";
@@ -24,31 +25,12 @@ export interface RssCandidate {
   publishedAt: string;
 }
 
-function isBlockedHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  if (
-    h === "localhost" ||
-    h.endsWith(".local") ||
-    h.endsWith(".internal") ||
-    h === "::1" ||
-    h === "[::1]"
-  ) {
-    return true;
-  }
-  if (/^127\.|^10\.|^192\.168\.|^0\.|^169\.254\./.test(h)) return true;
-  const m172 = h.match(/^172\.(\d+)\./);
-  if (m172) {
-    const second = Number(m172[1]);
-    if (second >= 16 && second <= 31) return true;
-  }
-  return false;
-}
-
 export function isValidPublicFeedUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    return !isBlockedHost(parsed.hostname);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    return !isBlockedHostname(parsed.hostname);
   } catch {
     return false;
   }
@@ -187,12 +169,14 @@ async function fetchSingleFeed(feed: BriefingFeedSource): Promise<{
     return { feed, entries: [] };
   }
 
-  const res = await fetch(feed.url, {
+  const { res, buffer } = await safeFetchPublicUrl(feed.url, {
     headers: {
       "User-Agent": UA,
       Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
     },
-    signal: AbortSignal.timeout(4500),
+    timeoutMs: 4500,
+    maxBytes: 2 * 1024 * 1024,
+    requireHttps: true,
     cache: "no-store",
   });
 
@@ -200,8 +184,7 @@ async function fetchSingleFeed(feed: BriefingFeedSource): Promise<{
     throw new Error(`HTTP ${res.status} en ${feed.name}`);
   }
 
-  const buf = await res.arrayBuffer();
-  const xml = decodeResponseBuffer(buf, res.headers.get("content-type"));
+  const xml = decodeResponseBuffer(buffer, res.headers.get("content-type"));
   const entries = parseRssOrAtom(xml, 6);
   return { feed, entries };
 }

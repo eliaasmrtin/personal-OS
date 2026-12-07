@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Award, BookOpen, Calendar, Layers, Tag } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { getExamFlashcards } from "@/lib/exam-scheduler";
@@ -35,40 +35,61 @@ export function ExamModal({
   onClose,
   onSave,
 }: ExamModalProps) {
-  const [title, setTitle] = useState("");
-  const [modality, setModality] = useState<ExamModality>("course");
-  const [examDate, setExamDate] = useState(() => defaultFutureDate(14));
-  const [examTime, setExamTime] = useState("");
-  const [subjectIds, setSubjectIds] = useState<string[]>([]);
-  const [noteIds, setNoteIds] = useState<string[]>([]);
-  const [tagsRaw, setTagsRaw] = useState("");
-  const [notes, setNotes] = useState("");
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={editing ? "Editar examen" : "Nuevo examen"}
+      subtitle="Planifica automáticamente tu carga diaria de flashcards FSRS hasta el día del examen."
+      maxWidthClass="max-w-xl"
+    >
+      {open && (
+        <ExamModalForm
+          key={editing?.id ?? `new:${defaultSubjectId ?? ""}`}
+          subjects={subjects}
+          allNotes={allNotes}
+          flashcards={flashcards}
+          defaultSubjectId={defaultSubjectId}
+          editing={editing}
+          onClose={onClose}
+          onSave={onSave}
+        />
+      )}
+    </Modal>
+  );
+}
+
+function ExamModalForm({
+  subjects,
+  allNotes,
+  flashcards,
+  defaultSubjectId,
+  editing,
+  onClose,
+  onSave,
+}: Omit<ExamModalProps, "open">) {
+  const [title, setTitle] = useState(editing?.title ?? "");
+  const [modality, setModality] = useState<ExamModality>(editing?.modality ?? "course");
+  const [examDate, setExamDate] = useState(
+    () => editing?.examDate ?? defaultFutureDate(14),
+  );
+  const [examTime, setExamTime] = useState(
+    editing ? (editing.examTime ?? "") : "09:30",
+  );
+  const [subjectIds, setSubjectIds] = useState<string[]>(() =>
+    editing
+      ? editing.subjectIds
+      : defaultSubjectId
+        ? [defaultSubjectId]
+        : subjects[0]
+          ? [subjects[0].id]
+          : [],
+  );
+  const [noteIds, setNoteIds] = useState<string[]>(editing?.noteIds ?? []);
+  const [tagsRaw, setTagsRaw] = useState(() => (editing ? editing.tags.join(", ") : ""));
+  const [notes, setNotes] = useState(editing?.notes ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setError(null);
-    if (editing) {
-      setTitle(editing.title);
-      setModality(editing.modality);
-      setExamDate(editing.examDate);
-      setExamTime(editing.examTime ?? "");
-      setSubjectIds(editing.subjectIds);
-      setNoteIds(editing.noteIds);
-      setTagsRaw(editing.tags.join(", "));
-      setNotes(editing.notes);
-    } else {
-      setTitle("");
-      setModality("course");
-      setExamDate(defaultFutureDate(14));
-      setExamTime("09:30");
-      setSubjectIds(defaultSubjectId ? [defaultSubjectId] : subjects[0] ? [subjects[0].id] : []);
-      setNoteIds([]);
-      setTagsRaw("");
-      setNotes("");
-    }
-  }, [open, editing, defaultSubjectId, subjects]);
 
   const parsedTags = useMemo(
     () =>
@@ -158,14 +179,7 @@ export function ExamModal({
   }
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={editing ? "Editar examen" : "Nuevo examen"}
-      subtitle="Planifica automáticamente tu carga diaria de flashcards FSRS hasta el día del examen."
-      maxWidthClass="max-w-xl"
-    >
-      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
         {/* Título + Modalidad */}
         <div className="space-y-3">
           <div>
@@ -387,6 +401,5 @@ export function ExamModal({
           </button>
         </div>
       </form>
-    </Modal>
   );
 }

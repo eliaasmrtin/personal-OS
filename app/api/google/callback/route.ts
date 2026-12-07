@@ -5,6 +5,7 @@ import {
   exchangeCodeForTokens,
   getGoogleClientConfig,
   isGoogleOAuthConfigured,
+  verifySignedOAuthState,
   writeGoogleSession,
 } from "@/lib/google-auth";
 
@@ -30,7 +31,7 @@ export async function GET(req: Request) {
   const state = url.searchParams.get("state");
   const expectedState = await consumeOAuthStateCookie();
 
-  if (!code || !state || !expectedState || state !== expectedState) {
+  if (!code || !state || !expectedState || !verifySignedOAuthState(state, expectedState)) {
     return NextResponse.redirect(new URL("/agenda?google_error=invalid_state", origin));
   }
 
@@ -47,10 +48,7 @@ export async function GET(req: Request) {
     });
 
     return NextResponse.redirect(new URL("/agenda?google_connected=1", origin));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "oauth_failed";
-    return NextResponse.redirect(
-      new URL(`/agenda?google_error=${encodeURIComponent(msg.slice(0, 120))}`, origin),
-    );
+  } catch {
+    return NextResponse.redirect(new URL("/agenda?google_error=oauth_exchange_failed", origin));
   }
 }

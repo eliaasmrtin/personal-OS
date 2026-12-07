@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { getAIProvider, type AIAttachment, type AIMessage } from "@/lib/ai";
+import {
+  getAIProvider,
+  sanitizeAIErrorMessage,
+  type AIAttachment,
+  type AIMessage,
+} from "@/lib/ai";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import type {
   FlashcardsAIRequestBody,
@@ -105,7 +110,7 @@ export async function POST(req: Request) {
     provider = getAIProvider();
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Proveedor de IA no disponible." },
+      { error: sanitizeAIErrorMessage(err) || "Proveedor de IA no disponible." },
       { status: 500 },
     );
   }
@@ -163,6 +168,15 @@ export async function POST(req: Request) {
 
   const attachments: AIAttachment[] = [];
   if (body.pdf?.base64) {
+    if (body.pdf.base64.length > 4_200_000) {
+      return NextResponse.json(
+        {
+          error:
+            "El PDF supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel). Prueba a copiar el texto relevante en un apunte.",
+        },
+        { status: 413 },
+      );
+    }
     attachments.push({
       kind: "pdf",
       name: body.pdf.name || "documento.pdf",
@@ -200,7 +214,7 @@ export async function POST(req: Request) {
     }
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Error al generar flashcards con IA." },
+      { error: sanitizeAIErrorMessage(err) || "Error al generar flashcards con IA." },
       { status: 500 },
     );
   }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getAIProvider, toNDJSONStream, type AIMessage } from "@/lib/ai";
+import { getAIProvider, sanitizeAIErrorMessage, toNDJSONStream, type AIMessage } from "@/lib/ai";
 import { FINANCE_DATA_TOOLS, tryHandleFinanceDataTool } from "@/lib/ai-action-tools";
 import {
   MARKET_LOOKUP_TOOL_DEFINITION,
@@ -20,7 +20,7 @@ export async function POST(req: Request) {
     provider = getAIProvider();
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Proveedor de IA no disponible." },
+      { error: sanitizeAIErrorMessage(err) || "Proveedor de IA no disponible." },
       { status: 500 },
     );
   }
