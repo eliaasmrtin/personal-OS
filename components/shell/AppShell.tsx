@@ -48,6 +48,10 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const { focusMode } = useFocusMode();
   const collapsed = useSyncExternalStore(subscribeCollapsed, getCollapsedSnapshot, () => false);
 
+  if (pathname === "/login" || pathname.startsWith("/login/")) {
+    return <div className="flex h-dvh w-full bg-base text-label">{children}</div>;
+  }
+
   function toggleCollapsed() {
     const next = !collapsed;
     try {

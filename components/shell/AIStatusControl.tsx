@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ArrowRight,
   CalendarDays,
+  LogOut,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
@@ -37,6 +38,7 @@ const DEFAULT_AI_STATUS: AIStatusResponse = {
 export function AIStatusControl({ variant, collapsed = false }: AIStatusControlProps) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [aiStatus, setAiStatus] = useState<AIStatusResponse>(DEFAULT_AI_STATUS);
   const [googleStatus, setGoogleStatus] = useState<GoogleConnectionStatus | null>(null);
   const [clientLastUsed, setClientLastUsed] = useState<AILastUsedInfo | null>(null);
@@ -97,6 +99,24 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
   function handleOpen() {
     setOpen(true);
     void fetchStatus();
+  }
+
+  async function handleLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await fetch("/api/access/logout", { method: "POST" });
+      if ("caches" in window) {
+        const keys = await caches.keys();
+        for (const k of keys) {
+          await caches.delete(k);
+        }
+      }
+    } catch {
+      // continue to login redirect
+    } finally {
+      window.location.replace("/login");
+    }
   }
 
   const effectiveLastUsed = (() => {
@@ -301,6 +321,19 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
               <span>Abrir</span>
               <ArrowRight className="w-3 h-3" />
             </Link>
+          </div>
+
+          {/* Cerrar sesión */}
+          <div className="pt-1 border-t border-white/[0.06]">
+            <button
+              type="button"
+              disabled={loggingOut}
+              onClick={() => void handleLogout()}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sys-red/15 hover:bg-sys-red/25 border border-sys-red/25 disabled:opacity-50 px-4 py-2 text-[13px] font-medium text-sys-red transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>{loggingOut ? "Cerrando sesión…" : "Cerrar sesión"}</span>
+            </button>
           </div>
         </div>
       </Modal>

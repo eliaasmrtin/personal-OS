@@ -35,7 +35,8 @@
 ```
 Personal OS/
 ├── ARQUITECTURA.md · PLAN.md · README.md · GOOGLE_OAUTH_SETUP.md
-├── .env.example                  # Variables opcionales (IA multi-proveedor, Google OAuth, Supabase)
+├── .env.example                  # Variables (acceso obligatorio, IA multi-proveedor, Google OAuth, Supabase)
+├── proxy.ts                      # Bloqueo global de acceso (cookie httpOnly + excepción CRON_SECRET)
 ├── supabase/
 │   └── schema.sql                # Tablas, RLS y bucket de Storage
 ├── public/
@@ -46,10 +47,14 @@ Personal OS/
 │   ├── layout.tsx                # <html>, metadatos, viewport, AppShell
 │   ├── globals.css               # Design system (tokens, glass, prose, KaTeX)
 │   ├── page.tsx                # Modo 1 · Morning Briefing (Fase 3, completo)
+│   ├── login/page.tsx            # Pantalla de acceso con contraseña (APP_ACCESS_PASSWORD)
 │   ├── estudio/page.tsx          # Modo 2 · Estudio (Fase 1, completo)
 │   ├── economia/page.tsx         # Modo 3 · Economía (Fase 2, completo)
 │   ├── agenda/page.tsx           # Modo 4 · Agenda y Correo (Fase 4, completo)
 │   └── api/
+│       ├── access/
+│       │   ├── login/route.ts    # Valida APP_ACCESS_PASSWORD y emite cookie httpOnly pos_access
+│       │   └── logout/route.ts   # Borra la cookie pos_access
 │       ├── ai/
 │       │   ├── briefing/route.ts # Debate y profundización editorial sobre noticias (Markdown + KaTeX + web)
 │       │   ├── study/route.ts    # Chat de estudio (streaming, apunte + PDF como contexto)
@@ -79,6 +84,7 @@ Personal OS/
 │   ├── finance/                  # FinanceWorkspace, NetWorthHeader, MacroRadar, AssetExplorer…
 │   └── agenda/                   # AgendaWorkspace, CalendarSection, MailSection, EventModal, AgendaAIPanel
 └── lib/
+    ├── access-gate.ts            # Token HMAC-SHA256, comparación en tiempo constante y validación de cookie
     ├── types.ts                  # Modelos de dominio (Briefing + Estudio + Economía + Agenda + AIStreamEvent)
     ├── storage.ts                # Interfaz Repository + selección Supabase/Local
     ├── storage-local.ts          # Implementación IndexedDB (v3: estudio + economía + briefing)
@@ -114,6 +120,7 @@ Personal OS/
 - **Móvil (< md)**: `TabBar` inferior estilo iOS con 4 iconos, cristal translúcido y `safe-area-inset-bottom`.
 - **Modo Estudio = sin distracciones**: el módulo de estudio ocupa toda la altura, con sus propios paneles
   (asignaturas · editor · IA). Además existe un *Modo Enfoque* que oculta todo excepto la lectura.
+- **Bloqueo de acceso (`proxy.ts`)**: todas las páginas y rutas `/api/*` requieren una cookie `httpOnly` firmada (`pos_access`) validada contra `APP_ACCESS_PASSWORD` (fail-closed si falta la variable). Las únicas excepciones son `/login`, `/api/access/login` y `/api/briefing/news` cuando incluye el `CRON_SECRET` correcto en `x-cron-secret` o `Authorization: Bearer`. En `/login`, `AppShell` omite la navegación y se puede cerrar sesión desde el modal de Estado.
 
 ## 5. Esquema de datos
 
@@ -289,6 +296,7 @@ sequenceDiagram
 
 | Variable | Obligatoria | Uso |
 |---|---|---|
+| `APP_ACCESS_PASSWORD` | Sí | Contraseña global de acceso (fail-closed; sin ella nadie puede entrar) |
 | `AI_PROVIDER` | No | Proveedor preferido (`gemini` por defecto; PDFs priorizan siempre `gemini`) |
 | `GEMINI_API_KEY` | No | Proveedor 1 (soporte nativo de PDFs) |
 | `GEMINI_MODEL` | No | Modelo modo `Rápido` y curación Briefing (por defecto `gemini-3.8-flash`) |

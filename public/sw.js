@@ -1,9 +1,5 @@
-const CACHE_NAME = "personal-os-v1";
+const CACHE_NAME = "personal-os-v2";
 const PRECACHE_URLS = [
-  "/",
-  "/estudio",
-  "/economia",
-  "/agenda",
   "/manifest.json",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
@@ -31,6 +27,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
+  if (request.mode === "navigate") return;
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
@@ -39,7 +36,7 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response.ok && response.type === "basic") {
+        if (response.ok && response.type === "basic" && !response.redirected) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { extractBearerToken, safeEqual } from "@/lib/access-gate";
 import { completeChat, getAIProvider, getLastUsedAI } from "@/lib/ai";
 import {
   DEFAULT_BRIEFING_PREFERENCES,
@@ -190,10 +191,9 @@ function authorizeCronIfPresent(req: Request): {
   authorized: boolean;
 } {
   const url = new URL(req.url);
-  const headerSecret = req.headers.get("x-cron-secret");
-  const authHeader = req.headers.get("authorization");
-  const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
-  const sentSecret = headerSecret ?? bearer;
+  const headerSecret = req.headers.get("x-cron-secret")?.trim() ?? "";
+  const bearer = extractBearerToken(req.headers.get("authorization"));
+  const sentSecret = headerSecret || bearer;
   const cronParam = url.searchParams.get("cron") === "1";
 
   const isCron = Boolean(sentSecret || cronParam);
@@ -201,7 +201,12 @@ function authorizeCronIfPresent(req: Request): {
 
   if (!isCron) return { isCron: false, authorized: true };
   if (!expected) return { isCron: true, authorized: true };
-  return { isCron: true, authorized: sentSecret === expected };
+  return {
+    isCron: true,
+    authorized:
+      (Boolean(headerSecret) && safeEqual(headerSecret, expected)) ||
+      (Boolean(bearer) && safeEqual(bearer, expected)),
+  };
 }
 
 async function generateBriefing(params: {

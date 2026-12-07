@@ -11,19 +11,25 @@ Documentación de diseño y hoja de ruta en [`ARQUITECTURA.md`](./ARQUITECTURA.m
 
 ---
 
-## Arranque rápido (0 configuración)
+## Arranque rápido
 
 ```bash
 npm install
+cp .env.example .env.local
+```
+
+Configura `APP_ACCESS_PASSWORD` en `.env.local` (bloqueo global en `proxy.ts`, fail-closed si falta) y arranca el servidor:
+
+```bash
 npm run dev
 ```
 
-Abre [http://localhost:3000/estudio](http://localhost:3000/estudio).
-Sin variables de entorno, la app funciona automáticamente con **IndexedDB local** e incluye una asignatura de ejemplo (*Cálculo*) con un apunte de demostración en LaTeX.
+Abre [http://localhost:3000](http://localhost:3000) e inicia sesión en `/login`.
+Sin configurar Supabase, la app funciona automáticamente con **IndexedDB local** e incluye una asignatura de ejemplo (*Cálculo*) con un apunte de demostración en LaTeX.
 
 ---
 
-## Variables de entorno opcionales (`.env.local`)
+## Variables de entorno (`.env.local`)
 
 Copia `.env.example` a `.env.local`:
 
