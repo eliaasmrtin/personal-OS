@@ -507,7 +507,7 @@ export function BriefingWorkspace() {
                     <Link
                       href={
                         dueFlashcardsCount > 0
-                          ? "/estudio?tab=flashcards&autostart=1"
+                          ? "/flashcards?autostart=1"
                           : nextExam
                             ? "/estudio?tab=exams"
                             : latestNote
@@ -523,8 +523,8 @@ export function BriefingWorkspace() {
                     <Link
                       href={
                         dueFlashcardsCount > 0
-                          ? "/estudio?tab=flashcards&autostart=1"
-                          : "/estudio?tab=flashcards"
+                          ? "/flashcards?autostart=1"
+                          : "/flashcards"
                       }
                       aria-label="Abrir sesión de estudio"
                     >
@@ -587,8 +587,8 @@ export function BriefingWorkspace() {
                       <Link
                         href={
                           dueFlashcardsCount > 0
-                            ? "/estudio?tab=flashcards&autostart=1"
-                            : "/estudio?tab=flashcards"
+                            ? "/flashcards?autostart=1"
+                            : "/flashcards"
                         }
                         className="text-accent hover:text-accent-hover font-medium transition-colors"
                       >

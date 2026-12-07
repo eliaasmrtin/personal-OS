@@ -737,15 +737,42 @@ export function ExamsWorkspace({
                       onClick={() =>
                         startReview(plan.todayQueue, `Examen: ${exam.title}`)
                       }
-                      className="flex-1 min-w-[190px] inline-flex items-center justify-center gap-2 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 px-4 py-2 text-[12.5px] font-semibold text-white transition-colors"
+                      className="flex-1 min-w-[180px] inline-flex items-center justify-center gap-2 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 px-4 py-2 text-[12.5px] font-semibold text-white transition-colors"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>
                         {plan.todayQueue.length > 0
-                          ? `Estudiar cola del examen de hoy (${plan.todayQueue.length})`
+                          ? `Cola de hoy (${plan.todayQueue.length})`
                           : "Cola de hoy completada"}
                       </span>
                     </button>
+
+                    {plan.weakCards > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const weakQueue = [...plan.cards]
+                            .filter(
+                              (c) =>
+                                c.state !== "new" &&
+                                (c.state === "learning" ||
+                                  c.state === "relearning" ||
+                                  c.lapses > 0 ||
+                                  c.difficulty >= 6.5 ||
+                                  c.stability < Math.max(2, plan.daysRemaining * 0.6)),
+                            )
+                            .sort((a, b) => a.stability - b.stability || b.difficulty - a.difficulty);
+                          if (weakQueue.length > 0) {
+                            startReview(weakQueue, `Débiles · ${exam.title}`);
+                          }
+                        }}
+                        title="Atacar tarjetas débiles o con fallos recientes"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-sys-red/12 hover:bg-sys-red/20 border border-sys-red/30 px-3 py-2 text-[12px] font-medium text-sys-red transition-colors"
+                      >
+                        <Flame className="w-3.5 h-3.5" />
+                        <span>Débiles ({plan.weakCards})</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"

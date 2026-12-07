@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import {
   CalendarDays,
   GraduationCap,
+  Layers,
   PanelLeftClose,
   PanelLeftOpen,
   Sunrise,
@@ -19,6 +20,7 @@ import { StorageBadge } from "./StorageBadge";
 const NAV_ITEMS = [
   { href: "/", label: "Briefing", short: "Briefing", Icon: Sunrise },
   { href: "/estudio", label: "Estudio", short: "Estudio", Icon: GraduationCap },
+  { href: "/flashcards", label: "Flashcards", short: "Cards", Icon: Layers },
   { href: "/economia", label: "Economía", short: "Economía", Icon: Wallet },
   { href: "/agenda", label: "Agenda y Correo", short: "Agenda", Icon: CalendarDays },
 ] as const;
@@ -160,7 +162,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           aria-label="Navegación móvil"
           className="md:hidden fixed inset-x-0 bottom-0 z-40 glass border-t border-white/[0.08] pb-safe"
         >
-          <div className="grid grid-cols-5 h-14">
+          <div className="grid grid-cols-6 h-14">
             {NAV_ITEMS.map(({ href, short, Icon }) => {
               const active = isActive(href);
               return (

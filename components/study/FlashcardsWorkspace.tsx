@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   Flame,
   ImagePlus,
@@ -12,7 +13,9 @@ import {
   Play,
   Plus,
   Search,
+  Shuffle,
   Sparkles,
+  Tag,
   Trash2,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
@@ -27,7 +30,7 @@ import type {
   StudyStats,
   Subject,
 } from "@/lib/types";
-import { cn, formatRelative } from "@/lib/utils";
+import { cn, downloadText, formatRelative } from "@/lib/utils";
 import { FlashcardContent } from "./FlashcardContent";
 import { FlashcardModal } from "./FlashcardModal";
 import { ImageOcclusionModal } from "./ImageOcclusionModal";
@@ -80,6 +83,7 @@ export function FlashcardsWorkspace({
 
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+  const [tagFilter, setTagFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [modalState, setModalState] = useState<{ open: boolean; editing: Flashcard | null }>({
     open: false,
@@ -113,6 +117,7 @@ export function FlashcardsWorkspace({
       const learnedCount = cards.filter((c) => c.state === "review").length;
       return {
         subject,
+        cards,
         total: cards.length,
         due: dueCards.length,
         newCount,
@@ -122,11 +127,26 @@ export function FlashcardsWorkspace({
     });
   }, [subjects, flashcards]);
 
+  const allTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of flashcards) {
+      for (const t of c.tags) {
+        const clean = t.trim();
+        if (!clean) continue;
+        counts.set(clean, (counts.get(clean) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "es"))
+      .slice(0, 16);
+  }, [flashcards]);
+
   const filteredCards = useMemo(() => {
     const now = new Date();
     const q = search.trim().toLowerCase();
     return flashcards.filter((c) => {
       if (subjectFilter !== "all" && c.subjectId !== subjectFilter) return false;
+      if (tagFilter !== "all" && !c.tags.includes(tagFilter)) return false;
       if (stateFilter === "due" && !isCardDue(c, now)) return false;
       if (stateFilter === "new" && c.state !== "new") return false;
       if (
@@ -143,7 +163,22 @@ export function FlashcardsWorkspace({
       }
       return true;
     });
-  }, [flashcards, subjectFilter, stateFilter, search]);
+  }, [flashcards, subjectFilter, tagFilter, stateFilter, search]);
+
+  function handleExportTsv() {
+    if (filteredCards.length === 0) return;
+    const escapeCell = (s: string) => s.replace(/\t/g, " ").replace(/\r?\n/g, "<br>");
+    const lines = filteredCards.map((c) => {
+      const tags = [
+        subjectMap.get(c.subjectId)?.name.replace(/\s+/g, "_"),
+        ...c.tags.map((t) => t.replace(/\s+/g, "_")),
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return `${escapeCell(c.front)}\t${escapeCell(c.back)}\t${tags}`;
+    });
+    downloadText(lines.join("\n"), "flashcards-personal-os.tsv", "text/tab-separated-values;charset=utf-8");
+  }
 
   function startReview(cards: Flashcard[], title: string) {
     if (cards.length === 0) return;
@@ -323,7 +358,7 @@ export function FlashcardsWorkspace({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {deckStats.map(({ subject, total, due, newCount, learnedCount, dueCards }) => (
+              {deckStats.map(({ subject, cards, total, due, newCount, learnedCount, dueCards }) => (
                 <div
                   key={subject.id}
                   className="rounded-2xl bg-surface border border-white/[0.07] hover:border-white/[0.13] p-4 flex flex-col justify-between gap-4 transition-colors"
@@ -368,10 +403,21 @@ export function FlashcardsWorkspace({
                       <button
                         type="button"
                         onClick={() => setSubjectFilter(subject.id)}
-                        className="rounded-lg px-2.5 py-1 text-[12px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
+                        className="rounded-lg px-2 py-1 text-[11.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
                       >
                         Explorar
                       </button>
+                      {total > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => startReview(cards, `Práctica libre · ${subject.name}`)}
+                          title="Practicar todas las tarjetas de este mazo (sin esperar vencimiento)"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
+                        >
+                          <Shuffle className="w-3 h-3 text-label-3" />
+                          <span>Practicar</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={due === 0}
@@ -450,8 +496,75 @@ export function FlashcardsWorkspace({
                   </button>
                 ))}
               </div>
+
+              {filteredCards.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      startReview(
+                        filteredCards,
+                        subjectFilter === "all"
+                          ? "Selección filtrada"
+                          : subjectMap.get(subjectFilter)?.name ?? "Mazo filtrado",
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent/15 hover:bg-accent/22 border border-accent/30 px-3 py-1.5 text-[12px] font-medium text-accent transition-colors"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>Repasar estas ({filteredCards.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExportTsv}
+                    title="Exportar tarjetas filtradas a TSV (compatible con Anki)"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-surface hover:bg-elevated border border-white/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">.tsv</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
+
+          {/* Chips rápidos de etiquetas */}
+          {allTags.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="inline-flex items-center gap-1 text-[11px] text-label-3 mr-1">
+                <Tag className="w-3 h-3" />
+                <span>Etiquetas:</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setTagFilter("all")}
+                className={cn(
+                  "rounded-lg px-2 py-0.5 text-[11px] font-medium border transition-colors",
+                  tagFilter === "all"
+                    ? "bg-elevated-2 border-white/[0.15] text-label"
+                    : "bg-surface border-white/[0.06] text-label-3 hover:text-label-2",
+                )}
+              >
+                Todas
+              </button>
+              {allTags.map(([tag, count]) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setTagFilter((prev) => (prev === tag ? "all" : tag))}
+                  className={cn(
+                    "rounded-lg px-2 py-0.5 text-[11px] font-medium border transition-colors",
+                    tagFilter === tag
+                      ? "bg-accent/18 border-accent/40 text-accent"
+                      : "bg-surface border-white/[0.06] text-label-2 hover:text-label",
+                  )}
+                >
+                  #{tag} <span className="opacity-60">{count}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {filteredCards.length === 0 ? (
             <div className="rounded-2xl bg-surface border border-white/[0.07] p-10 text-center space-y-3">

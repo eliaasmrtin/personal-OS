@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
   FileText,
   FileUp,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   FolderUp,
@@ -104,10 +105,29 @@ export function SubjectSidebar({
   const [newFolderName, setNewFolderName] = useState("");
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [moveMenu, setMoveMenu] = useState<{
+    kind: "note" | "pdf";
+    id: string;
+    currentFolderId: string | null;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderPdfInputRef = useRef<HTMLInputElement>(null);
+  const pdfTargetFolderRef = useRef<string | null>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const importTargetRef = useRef<string | null>(null);
+  const moveMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!moveMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (moveMenuRef.current && !moveMenuRef.current.contains(e.target as Node)) {
+        setMoveMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [moveMenu]);
 
   const q = query.trim().toLowerCase();
   const filteredNotes = q
@@ -244,7 +264,7 @@ export function SubjectSidebar({
           e.dataTransfer.effectAllowed = "move";
         }}
         className={cn(
-          "group flex items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors",
+          "group relative flex items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors",
           active
             ? "bg-white/[0.08] border border-white/[0.09]"
             : "border border-transparent hover:bg-white/[0.04]",
@@ -273,15 +293,81 @@ export function SubjectSidebar({
             )}
           </div>
         </button>
-        <button
-          type="button"
-          onClick={() => onDeleteNote(note)}
-          title="Eliminar apunte"
-          aria-label={`Eliminar ${note.title}`}
-          className="opacity-100 md:opacity-0 md:group-hover:opacity-100 p-1 rounded-md text-label-3 hover:text-sys-red hover:bg-sys-red/15 transition-opacity shrink-0"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
+          {folders.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setMoveMenu((curr) =>
+                  curr?.kind === "note" && curr.id === note.id
+                    ? null
+                    : { kind: "note", id: note.id, currentFolderId: note.folderId ?? null },
+                )
+              }
+              title="Mover a carpeta"
+              aria-label={`Mover ${note.title} a carpeta`}
+              className="p-1 rounded-md text-label-3 hover:text-label hover:bg-white/[0.08]"
+            >
+              <FolderInput className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onDeleteNote(note)}
+            title="Eliminar apunte"
+            aria-label={`Eliminar ${note.title}`}
+            className="p-1 rounded-md text-label-3 hover:text-sys-red hover:bg-sys-red/15"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {moveMenu?.kind === "note" && moveMenu.id === note.id && (
+          <div
+            ref={moveMenuRef}
+            className="absolute right-2 top-8 z-30 w-48 rounded-xl bg-elevated border border-white/[0.12] shadow-2xl shadow-black/80 p-1.5 space-y-0.5 animate-scale-in"
+          >
+            <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-label-3">
+              Mover apunte a…
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onMoveNoteToFolder(note.id, null);
+                setMoveMenu(null);
+              }}
+              className={cn(
+                "w-full flex items-center gap-2 rounded-lg px-2 py-1 text-left text-[12px] transition-colors",
+                !note.folderId ? "bg-accent/18 text-accent font-medium" : "text-label-2 hover:bg-white/[0.06] hover:text-label",
+              )}
+            >
+              <StickyNote className="w-3 h-3 shrink-0" />
+              <span className="truncate">Raíz de asignatura</span>
+            </button>
+            <div className="max-h-40 overflow-y-auto space-y-0.5">
+              {folders.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    onMoveNoteToFolder(note.id, f.id);
+                    setExpandedIds((prev) => new Set(prev).add(f.id));
+                    setMoveMenu(null);
+                  }}
+                  className={cn(
+                    "w-full flex items-center gap-2 rounded-lg px-2 py-1 text-left text-[12px] transition-colors",
+                    note.folderId === f.id
+                      ? "bg-accent/18 text-accent font-medium"
+                      : "text-label-2 hover:bg-white/[0.06] hover:text-label",
+                  )}
+                >
+                  <Folder className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{f.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -302,7 +388,7 @@ export function SubjectSidebar({
           e.dataTransfer.effectAllowed = "move";
         }}
         className={cn(
-          "group flex items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors",
+          "group relative flex items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors",
           active
             ? "bg-white/[0.08] border border-white/[0.09]"
             : "border border-transparent hover:bg-white/[0.04]",
@@ -340,6 +426,23 @@ export function SubjectSidebar({
           </div>
         </button>
         <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
+          {folders.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setMoveMenu((curr) =>
+                  curr?.kind === "pdf" && curr.id === pdf.id
+                    ? null
+                    : { kind: "pdf", id: pdf.id, currentFolderId: pdf.folderId ?? null },
+                )
+              }
+              title="Mover a carpeta"
+              aria-label={`Mover ${pdf.name} a carpeta`}
+              className="p-1 rounded-md text-label-3 hover:text-label hover:bg-white/[0.08]"
+            >
+              <FolderInput className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onAskAiAboutPdf(pdf)}
@@ -359,6 +462,53 @@ export function SubjectSidebar({
             <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        {moveMenu?.kind === "pdf" && moveMenu.id === pdf.id && (
+          <div
+            ref={moveMenuRef}
+            className="absolute right-2 top-8 z-30 w-48 rounded-xl bg-elevated border border-white/[0.12] shadow-2xl shadow-black/80 p-1.5 space-y-0.5 animate-scale-in"
+          >
+            <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-label-3">
+              Mover PDF a…
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onMovePdfToFolder(pdf.id, null);
+                setMoveMenu(null);
+              }}
+              className={cn(
+                "w-full flex items-center gap-2 rounded-lg px-2 py-1 text-left text-[12px] transition-colors",
+                !pdf.folderId ? "bg-accent/18 text-accent font-medium" : "text-label-2 hover:bg-white/[0.06] hover:text-label",
+              )}
+            >
+              <FolderOpen className="w-3 h-3 shrink-0" />
+              <span className="truncate">Raíz de asignatura</span>
+            </button>
+            <div className="max-h-40 overflow-y-auto space-y-0.5">
+              {folders.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    onMovePdfToFolder(pdf.id, f.id);
+                    setExpandedIds((prev) => new Set(prev).add(f.id));
+                    setMoveMenu(null);
+                  }}
+                  className={cn(
+                    "w-full flex items-center gap-2 rounded-lg px-2 py-1 text-left text-[12px] transition-colors",
+                    pdf.folderId === f.id
+                      ? "bg-accent/18 text-accent font-medium"
+                      : "text-label-2 hover:bg-white/[0.06] hover:text-label",
+                  )}
+                >
+                  <Folder className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{f.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -459,6 +609,18 @@ export function SubjectSidebar({
                 className="p-1 rounded text-label-3 hover:text-label hover:bg-white/[0.08]"
               >
                 <Plus className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  pdfTargetFolderRef.current = folder.id;
+                  setExpandedIds((prev) => new Set(prev).add(folder.id));
+                  folderPdfInputRef.current?.click();
+                }}
+                title="Subir PDF en esta carpeta"
+                className="p-1 rounded text-label-3 hover:text-label hover:bg-white/[0.08]"
+              >
+                <FileUp className="w-3 h-3" />
               </button>
               <button
                 type="button"
@@ -651,6 +813,21 @@ export function SubjectSidebar({
           if (e.target.files?.length) {
             const entries = extractEntriesFromFileList(e.target.files);
             void onImportFolder(entries, importTargetRef.current);
+          }
+          e.target.value = "";
+        }}
+      />
+
+      {/* Input oculto para subir PDFs dentro de una carpeta específica */}
+      <input
+        ref={folderPdfInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            onUploadPdfs(e.target.files, pdfTargetFolderRef.current);
           }
           e.target.value = "";
         }}

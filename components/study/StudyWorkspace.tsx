@@ -46,6 +46,7 @@ import { ExamsWorkspace } from "./ExamsWorkspace";
 import { FlashcardsWorkspace } from "./FlashcardsWorkspace";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
 import { PdfViewer } from "./PdfViewer";
+import { ReviewSession } from "./ReviewSession";
 import { SubjectIcon } from "./subject-catalog";
 import { SubjectModal } from "./SubjectModal";
 import { SubjectSidebar } from "./SubjectSidebar";
@@ -67,7 +68,7 @@ type ConfirmTarget =
   | { kind: "pdf"; item: PdfDocument }
   | null;
 
-export function StudyWorkspace() {
+export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySubTab }) {
   const { focusMode, setFocusMode } = useFocusMode();
 
   const [repo, setRepo] = useState<Repository | null>(null);
@@ -89,7 +90,7 @@ export function StudyWorkspace() {
   const [mobileDrawer, setMobileDrawer] = useState<"none" | "left" | "right">("none");
 
   // Fase 5A & 5B · Pestaña activa + Flashcards FSRS + Exámenes
-  const [subTab, setSubTab] = useState<StudySubTab>("notes");
+  const [subTab, setSubTab] = useState<StudySubTab>(initialTab);
   const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
   const [studyStats, setStudyStats] = useState<StudyStats>(EMPTY_STUDY_STATS);
   const [exams, setExams] = useState<Exam[]>([]);
@@ -107,6 +108,11 @@ export function StudyWorkspace() {
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget>(null);
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [importingFolder, setImportingFolder] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [directReviewQueue, setDirectReviewQueue] = useState<{
+    cards: Flashcard[];
+    title: string;
+  } | null>(null);
   const [aiPdfId, setAiPdfId] = useState<string | null>(null);
   const [selection, setSelection] = useState("");
   const editorRef = useRef<NoteEditorHandle>(null);
@@ -458,6 +464,21 @@ export function StudyWorkspace() {
         setPdfs((prev) => [...createdPdfs, ...prev]);
       }
       await refreshFlashcards(repo);
+      const parts = [
+        createdNotes.length > 0
+          ? `${createdNotes.length} ${createdNotes.length === 1 ? "apunte" : "apuntes"}`
+          : "",
+        createdPdfs.length > 0
+          ? `${createdPdfs.length} ${createdPdfs.length === 1 ? "PDF" : "PDFs"}`
+          : "",
+        createdFolders.length > 0
+          ? `${createdFolders.length} ${createdFolders.length === 1 ? "carpeta" : "carpetas"}`
+          : "",
+      ].filter(Boolean);
+      if (parts.length > 0) {
+        setImportNotice(`Importado: ${parts.join(", ")}.`);
+        window.setTimeout(() => setImportNotice(null), 5000);
+      }
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : "Error al importar la carpeta.");
     } finally {
@@ -1023,6 +1044,19 @@ export function StudyWorkspace() {
                 {bannerError}
               </span>
             )}
+            {importNotice && !bannerError && (
+              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-sys-green/12 border border-sys-green/25 px-2.5 py-0.5 text-[11.5px] text-sys-green truncate max-w-xs">
+                <span>{importNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setImportNotice(null)}
+                  className="hover:opacity-75"
+                  aria-label="Cerrar aviso"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
 
             {subTab === "notes" && (
               <>
@@ -1055,7 +1089,26 @@ export function StudyWorkspace() {
       )}
 
       {/* Contenido según la pestaña del Segmented Control */}
-      {subTab === "flashcards" ? (
+      {directReviewQueue ? (
+        <ReviewSession
+          repo={repo}
+          initialQueue={directReviewQueue.cards}
+          subjects={subjects}
+          deckTitle={directReviewQueue.title}
+          stats={studyStats}
+          onRate={handleRateFlashcard}
+          onUpdateCard={handleUpdateFlashcard}
+          onOpenNote={(subjId, noteId) => {
+            setDirectReviewQueue(null);
+            setFocusMode(false);
+            void handleOpenNoteFromFlashcard(subjId, noteId);
+          }}
+          onExit={() => {
+            setDirectReviewQueue(null);
+            setFocusMode(false);
+          }}
+        />
+      ) : subTab === "flashcards" ? (
         <FlashcardsWorkspace
           repo={repo}
           subjects={subjects}
@@ -1119,6 +1172,18 @@ export function StudyWorkspace() {
                 onSave={handleSaveNote}
                 onSelectionChange={setSelection}
                 onOpenFlashcards={() => setSubTab("flashcards")}
+                onReviewNoteFlashcards={async (noteId, noteTitle) => {
+                  const latestCards = repo ? await repo.listFlashcards().catch(() => flashcards) : flashcards;
+                  setFlashcards(latestCards);
+                  const noteCards = latestCards.filter((c) => c.noteId === noteId);
+                  if (noteCards.length > 0) {
+                    setDirectReviewQueue({
+                      cards: noteCards,
+                      title: `Apunte: ${noteTitle || "Sin título"}`,
+                    });
+                    setFocusMode(true);
+                  }
+                }}
                 onGenerateAiFlashcards={() =>
                   setAiFlashcardsTarget({ kind: "note", note: activeNote })
                 }

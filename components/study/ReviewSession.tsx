@@ -1,14 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  CalendarClock,
   CheckCircle2,
+  Clock,
   ExternalLink,
   Flame,
   Pencil,
   RotateCcw,
   Sparkles,
+  Undo2,
 } from "lucide-react";
 import { previewFSRSRatings } from "@/lib/fsrs";
 import { flashcardTypeLabel } from "@/lib/remnote-parser";
@@ -73,6 +76,27 @@ const RATING_BUTTONS: {
   },
 ];
 
+interface UndoEntry {
+  prevCard: Flashcard;
+  prevQueue: Flashcard[];
+  prevCompletedCount: number;
+  prevSessionStats: {
+    reviewed: number;
+    again: number;
+    hard: number;
+    good: number;
+    easy: number;
+  };
+}
+
+function formatDurationCompact(totalSec: number): string {
+  const s = Math.max(0, Math.round(totalSec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem === 0 ? `${m}m` : `${m}m ${rem}s`;
+}
+
 export function ReviewSession({
   repo,
   initialQueue,
@@ -90,6 +114,9 @@ export function ReviewSession({
   const [revealed, setRevealed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [editingCard, setEditingCard] = useState<Flashcard | null>(null);
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const startedAtRef = useRef<number | null>(null);
   const [sessionStats, setSessionStats] = useState({
     reviewed: 0,
     again: 0,
@@ -100,6 +127,19 @@ export function ReviewSession({
   const [liveStats, setLiveStats] = useState<StudyStats>(stats);
 
   const currentCard = queue[0] ?? null;
+
+  useEffect(() => {
+    if (startedAtRef.current === null) {
+      startedAtRef.current = Date.now();
+    }
+    if (!currentCard) return;
+    const id = window.setInterval(() => {
+      if (startedAtRef.current !== null) {
+        setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [currentCard]);
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const currentSubject = currentCard ? subjectMap.get(currentCard.subjectId) ?? null : null;
 
@@ -112,9 +152,16 @@ export function ReviewSession({
     async (rating: FlashcardRating) => {
       if (!currentCard || submitting || !revealed) return;
       setSubmitting(true);
+      const snapshot: UndoEntry = {
+        prevCard: currentCard,
+        prevQueue: queue,
+        prevCompletedCount: completedCount,
+        prevSessionStats: sessionStats,
+      };
       try {
         const res = await onRate(currentCard.id, rating);
         setLiveStats(res.stats);
+        setUndoStack((prev) => [...prev.slice(-19), snapshot]);
         setSessionStats((prev) => ({
           reviewed: prev.reviewed + 1,
           again: prev.again + (rating === 1 ? 1 : 0),
@@ -143,12 +190,57 @@ export function ReviewSession({
         setSubmitting(false);
       }
     },
-    [currentCard, submitting, revealed, onRate, totalGoal],
+    [currentCard, submitting, revealed, onRate, totalGoal, queue, completedCount, sessionStats],
   );
+
+  const handlePostpone = useCallback(async () => {
+    if (!currentCard || submitting) return;
+    setSubmitting(true);
+    const snapshot: UndoEntry = {
+      prevCard: currentCard,
+      prevQueue: queue,
+      prevCompletedCount: completedCount,
+      prevSessionStats: sessionStats,
+    };
+    try {
+      const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      await onUpdateCard(currentCard.id, { dueAt: tomorrow });
+      setUndoStack((prev) => [...prev.slice(-19), snapshot]);
+      setQueue((prev) => prev.slice(1));
+      setCompletedCount((c) => Math.min(totalGoal, c + 1));
+      setRevealed(false);
+    } finally {
+      setSubmitting(false);
+    }
+  }, [currentCard, submitting, onUpdateCard, queue, completedCount, sessionStats, totalGoal]);
+
+  const handleUndo = useCallback(async () => {
+    const last = undoStack.at(-1);
+    if (!last || submitting) return;
+    setSubmitting(true);
+    try {
+      await onUpdateCard(last.prevCard.id, {
+        dueAt: last.prevCard.dueAt,
+        stability: last.prevCard.stability,
+        difficulty: last.prevCard.difficulty,
+        reps: last.prevCard.reps,
+        lapses: last.prevCard.lapses,
+        state: last.prevCard.state,
+        lastReview: last.prevCard.lastReview,
+      });
+      setUndoStack((prev) => prev.slice(0, -1));
+      setQueue(last.prevQueue);
+      setCompletedCount(last.prevCompletedCount);
+      setSessionStats(last.prevSessionStats);
+      setRevealed(false);
+    } finally {
+      setSubmitting(false);
+    }
+  }, [undoStack, submitting, onUpdateCard]);
 
   // Atajos de teclado estilo RemNote / Anki
   useEffect(() => {
-    if (editingCard || !currentCard) return;
+    if (editingCard) return;
 
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
@@ -162,9 +254,23 @@ export function ReviewSession({
         return;
       }
 
+      if ((e.key.toLowerCase() === "z" && (e.metaKey || e.ctrlKey || !e.shiftKey)) && undoStack.length > 0) {
+        e.preventDefault();
+        void handleUndo();
+        return;
+      }
+
+      if (!currentCard) return;
+
       if (e.key === "Escape") {
         e.preventDefault();
         onExit();
+        return;
+      }
+
+      if (e.key.toLowerCase() === "s" && !submitting) {
+        e.preventDefault();
+        void handlePostpone();
         return;
       }
 
@@ -193,7 +299,17 @@ export function ReviewSession({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editingCard, currentCard, revealed, submitting, handleRate, onExit]);
+  }, [
+    editingCard,
+    currentCard,
+    revealed,
+    submitting,
+    handleRate,
+    handlePostpone,
+    handleUndo,
+    undoStack.length,
+    onExit,
+  ]);
 
   const progressPct = totalGoal > 0 ? Math.min(100, (completedCount / totalGoal) * 100) : 100;
 
@@ -203,6 +319,8 @@ export function ReviewSession({
       sessionStats.reviewed > 0
         ? Math.round(((sessionStats.reviewed - sessionStats.again) / sessionStats.reviewed) * 100)
         : 100;
+    const secPerCard =
+      sessionStats.reviewed > 0 ? Math.max(1, Math.round(elapsedSec / sessionStats.reviewed)) : 0;
 
     return (
       <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 bg-base animate-fade-in">
@@ -220,7 +338,7 @@ export function ReviewSession({
             </p>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div className="rounded-xl bg-elevated border border-white/[0.07] p-3">
               <div className="text-lg font-semibold text-label tabular-nums">
                 {sessionStats.reviewed}
@@ -234,6 +352,14 @@ export function ReviewSession({
               <div className="text-[11px] text-label-3 mt-0.5">Retención</div>
             </div>
             <div className="rounded-xl bg-elevated border border-white/[0.07] p-3">
+              <div className="text-lg font-semibold text-accent tabular-nums">
+                {formatDurationCompact(elapsedSec)}
+              </div>
+              <div className="text-[11px] text-label-3 mt-0.5">
+                {secPerCard > 0 ? `${secPerCard}s / tarjeta` : "Tiempo"}
+              </div>
+            </div>
+            <div className="rounded-xl bg-elevated border border-white/[0.07] p-3">
               <div className="text-lg font-semibold text-sys-orange tabular-nums inline-flex items-center gap-1">
                 <Flame className="w-4 h-4" />
                 {liveStats.currentStreak}
@@ -242,13 +368,25 @@ export function ReviewSession({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onExit}
-            className="w-full rounded-xl bg-accent hover:bg-accent-hover px-4 py-2.5 text-[13.5px] font-medium text-white transition-colors"
-          >
-            Volver a Flashcards
-          </button>
+          <div className="flex items-center gap-2">
+            {undoStack.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleUndo()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-elevated hover:bg-elevated-2 border border-white/[0.09] px-3.5 py-2.5 text-[13px] font-medium text-label-2 hover:text-label transition-colors"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>Deshacer</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onExit}
+              className="flex-1 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2.5 text-[13.5px] font-medium text-white transition-colors"
+            >
+              Volver a Flashcards
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -290,9 +428,38 @@ export function ReviewSession({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden sm:inline-flex items-center gap-1 text-[11.5px] font-mono text-label-3 tabular-nums">
+              <Clock className="w-3 h-3" />
+              <span>{formatDurationCompact(elapsedSec)}</span>
+            </span>
+
             <span className="text-[12.5px] font-medium text-label-2 tabular-nums">
               {Math.min(completedCount + 1, totalGoal)} / {totalGoal}
             </span>
+
+            {undoStack.length > 0 && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleUndo()}
+                title="Deshacer último repaso (Z)"
+                className="inline-flex items-center gap-1 rounded-lg bg-surface border border-white/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] disabled:opacity-40 transition-colors"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Deshacer</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handlePostpone()}
+              title="Posponer 1 día (S)"
+              className="inline-flex items-center gap-1 rounded-lg bg-surface border border-white/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] disabled:opacity-40 transition-colors"
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Posponer 1d</span>
+            </button>
 
             {currentCard.noteId && (
               <button
@@ -459,7 +626,7 @@ export function ReviewSession({
                   })}
                 </div>
                 <div className="text-center text-[11.5px] text-label-3 hidden sm:flex items-center justify-center gap-3">
-                  <span>Atajos: 1 Otra vez · 2 Difícil · 3 / Espacio Bien · 4 Fácil</span>
+                  <span>Atajos: 1–4 valorar · Espacio Bien · Z Deshacer · S Posponer 1d</span>
                   <button
                     type="button"
                     onClick={() => setRevealed(false)}

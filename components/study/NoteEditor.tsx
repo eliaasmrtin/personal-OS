@@ -5,6 +5,7 @@ import {
   BookOpenCheck,
   Check,
   Columns2,
+  Copy,
   Download,
   Eye,
   Layers,
@@ -12,13 +13,16 @@ import {
   Maximize2,
   Minimize2,
   PenLine,
+  Play,
   Wand2,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
-import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
+import { Modal } from "@/components/ui/Modal";
+import { flashcardTypeLabel, parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import type { Note } from "@/lib/types";
 import { cn, countWords, downloadText, slugify } from "@/lib/utils";
 import { EditorToolbar, type SnippetInsertion } from "./EditorToolbar";
+import { FlashcardContent } from "./FlashcardContent";
 
 const REMNOTE_GUIDE_ITEMS: {
   label: string;
@@ -96,6 +100,7 @@ interface NoteEditorProps {
   onSave: (noteId: string, patch: { title: string; content: string }) => Promise<void>;
   onSelectionChange: (selection: string) => void;
   onOpenFlashcards?: () => void;
+  onReviewNoteFlashcards?: (noteId: string, noteTitle: string) => void;
   onGenerateAiFlashcards?: () => void;
 }
 
@@ -107,6 +112,7 @@ export function NoteEditor({
   onSave,
   onSelectionChange,
   onOpenFlashcards,
+  onReviewNoteFlashcards,
   onGenerateAiFlashcards,
 }: NoteEditorProps) {
   const [title, setTitle] = useState(note.title);
@@ -116,6 +122,8 @@ export function NoteEditor({
   );
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving">("saved");
   const [guideOpen, setGuideOpen] = useState(false);
+  const [cardsPreviewOpen, setCardsPreviewOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const guideRef = useRef<HTMLDivElement>(null);
@@ -252,6 +260,17 @@ export function NoteEditor({
   }
 
   const words = countWords(content);
+  const readMinutes = Math.max(1, Math.ceil(words / 200));
+
+  async function handleCopyMarkdown() {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-base">
@@ -287,13 +306,19 @@ export function NoteEditor({
             )}
             <span className="text-label-4">·</span>
             <span>{words} pal.</span>
+            {words > 0 && (
+              <>
+                <span className="text-label-4">·</span>
+                <span>~{readMinutes} min</span>
+              </>
+            )}
           </span>
 
           {/* Indicador discreto de flashcards RemNote detectadas */}
           <button
             type="button"
-            onClick={onOpenFlashcards}
-            title="Ver flashcards sincronizadas de este apunte"
+            onClick={() => setCardsPreviewOpen(true)}
+            title="Previsualizar y repasar las flashcards de este apunte"
             className={cn(
               "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-medium border transition-colors",
               detectedFlashcards.length > 0
@@ -431,6 +456,21 @@ export function NoteEditor({
             <span className="hidden lg:inline">{focusMode ? "Salir enfoque" : "Enfoque"}</span>
           </button>
 
+          {/* Copiar Markdown */}
+          <button
+            type="button"
+            onClick={() => void handleCopyMarkdown()}
+            title="Copiar contenido Markdown"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-surface border border-white/[0.07] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
+          >
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-sys-green" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden xl:inline">{copied ? "Copiado" : "Copiar"}</span>
+          </button>
+
           {/* Exportar .md */}
           <button
             type="button"
@@ -494,6 +534,99 @@ export function NoteEditor({
           </div>
         )}
       </div>
+      {/* Modal de previsualización rápida y repaso directo de flashcards del apunte */}
+      <Modal
+        open={cardsPreviewOpen}
+        onClose={() => setCardsPreviewOpen(false)}
+        title={`Flashcards de "${title || "Sin título"}"`}
+        subtitle={`${detectedFlashcards.length} ${detectedFlashcards.length === 1 ? "tarjeta detectada" : "tarjetas detectadas"} en sintaxis RemNote`}
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-4">
+          {detectedFlashcards.length === 0 ? (
+            <div className="rounded-xl bg-surface border border-white/[0.07] p-6 text-center space-y-2">
+              <p className="text-[13.5px] text-label">
+                Todavía no hay flashcards en este apunte
+              </p>
+              <p className="text-[12.5px] text-label-2">
+                Usa <code className="font-mono text-accent">&gt;&gt;</code>,{" "}
+                <code className="font-mono text-accent">&lt;&gt;</code>,{" "}
+                <code className="font-mono text-accent">::</code>,{" "}
+                <code className="font-mono text-accent">;;</code>,{" "}
+                <code className="font-mono text-accent">&gt;&gt;&gt;</code> o{" "}
+                <code className="font-mono text-accent">{"{{hueco}}"}</code> en el texto, o pulsa{" "}
+                <strong>IA Flashcards</strong>.
+              </p>
+            </div>
+          ) : (
+            <div className="max-h-[52vh] overflow-y-auto space-y-2 pr-1">
+              {detectedFlashcards.map((card) => (
+                <div
+                  key={card.sourceHash}
+                  className="rounded-xl bg-surface border border-white/[0.07] p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-label-3">
+                    <span>{flashcardTypeLabel(card.cardType)}</span>
+                    {card.parentContext && (
+                      <span className="truncate max-w-xs">{card.parentContext}</span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="rounded-lg bg-canvas/70 border border-white/[0.05] px-3 py-2">
+                      <div className="text-[10px] uppercase tracking-wider text-label-3 mb-0.5">
+                        Anverso
+                      </div>
+                      <FlashcardContent content={card.front} compact />
+                    </div>
+                    <div className="rounded-lg bg-canvas/70 border border-white/[0.05] px-3 py-2">
+                      <div className="text-[10px] uppercase tracking-wider text-label-3 mb-0.5">
+                        Reverso
+                      </div>
+                      <FlashcardContent content={card.back} compact />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-white/[0.07]">
+            <button
+              type="button"
+              onClick={() => setCardsPreviewOpen(false)}
+              className="rounded-xl px-3.5 py-2 text-[12.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
+            >
+              Cerrar
+            </button>
+            {onOpenFlashcards && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCardsPreviewOpen(false);
+                  onOpenFlashcards();
+                }}
+                className="rounded-xl bg-elevated hover:bg-elevated-2 border border-white/[0.09] px-3.5 py-2 text-[12.5px] font-medium text-label transition-colors"
+              >
+                Ir a Flashcards
+              </button>
+            )}
+            {onReviewNoteFlashcards && detectedFlashcards.length > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await flushSave();
+                  setCardsPreviewOpen(false);
+                  onReviewNoteFlashcards(note.id, title);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2 text-[12.5px] font-semibold text-white transition-colors"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Repasar este apunte ahora</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

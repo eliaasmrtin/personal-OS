@@ -48,7 +48,8 @@ Personal OS/
 │   ├── globals.css               # Design system (tokens, glass, prose, KaTeX)
 │   ├── page.tsx                # Modo 1 · Morning Briefing (Fase 3, completo)
 │   ├── login/page.tsx            # Pantalla de acceso con contraseña (APP_ACCESS_PASSWORD)
-│   ├── estudio/page.tsx          # Modo 2 · Estudio (Fase 1, completo)
+│   ├── estudio/page.tsx          # Modo 2 · Estudio (Apuntes, PDFs, Carpetas, Flashcards y Exámenes PAU)
+│   ├── flashcards/page.tsx       # Acceso directo dedicado a Flashcards (en menú lateral y TabBar móvil)
 │   ├── economia/page.tsx         # Modo 3 · Economía (Fase 2, completo)
 │   ├── agenda/page.tsx           # Modo 4 · Agenda y Correo (Fase 4, completo)
 │   └── api/
