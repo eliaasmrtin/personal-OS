@@ -459,6 +459,63 @@ alter table public.pdf_documents
 create index if not exists notes_folder_idx on public.notes (folder_id);
 create index if not exists pdf_documents_folder_idx on public.pdf_documents (folder_id);
 
+-- =============================================================================
+-- Fase 5C · Notificaciones Push (Recordatorios de Flashcards)
+-- =============================================================================
+
+create table if not exists public.push_subscriptions (
+  id           uuid primary key default gen_random_uuid(),
+  user_id      uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  endpoint     text not null,
+  p256dh       text not null,
+  auth         text not null,
+  device_label text not null default 'Dispositivo',
+  platform     text not null default 'desktop' check (platform in ('mobile', 'desktop', 'tablet')),
+  user_agent   text not null default '',
+  last_used_at timestamptz not null default now(),
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  unique (user_id, endpoint)
+);
+
+create index if not exists push_subscriptions_user_idx
+  on public.push_subscriptions (user_id, updated_at desc);
+
+drop trigger if exists push_subscriptions_updated_at on public.push_subscriptions;
+create trigger push_subscriptions_updated_at
+  before update on public.push_subscriptions
+  for each row execute function public.set_updated_at();
+
+create table if not exists public.notification_preferences (
+  user_id           uuid primary key default auth.uid() references auth.users (id) on delete cascade,
+  enabled           boolean not null default true,
+  reminder_times    text[] not null default array['10:00', '20:00'],
+  days_of_week      smallint[] not null default array[0, 1, 2, 3, 4, 5, 6],
+  timezone          text not null default 'Europe/Madrid',
+  only_when_due     boolean not null default true,
+  streak_protection boolean not null default true,
+  last_sent_slot    text,
+  last_sent_at      timestamptz,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now()
+);
+
+drop trigger if exists notification_preferences_updated_at on public.notification_preferences;
+create trigger notification_preferences_updated_at
+  before update on public.notification_preferences
+  for each row execute function public.set_updated_at();
+
+alter table public.push_subscriptions       enable row level security;
+alter table public.notification_preferences enable row level security;
+
+drop policy if exists "push_subscriptions_owner" on public.push_subscriptions;
+create policy "push_subscriptions_owner" on public.push_subscriptions
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "notification_preferences_owner" on public.notification_preferences;
+create policy "notification_preferences_owner" on public.notification_preferences
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
 -- -----------------------------------------------------------------------------
 -- Permisos explícitos para roles de PostgREST (proyectos Supabase con grants restringidos)
 -- -----------------------------------------------------------------------------
@@ -476,6 +533,8 @@ grant select, insert, update, delete on table
   public.flashcards,
   public.flashcard_reviews,
   public.study_stats,
-  public.exams
+  public.exams,
+  public.push_subscriptions,
+  public.notification_preferences
   to authenticated, service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;

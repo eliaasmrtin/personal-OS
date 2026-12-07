@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { ResizeHandle, useResizableWidth } from "@/components/ui/ResizablePanel";
 import { FocusProvider, useFocusMode } from "./FocusContext";
 import { AIStatusControl } from "./AIStatusControl";
+import { FlashcardReminderWatcher } from "./FlashcardReminderWatcher";
 import { StorageBadge } from "./StorageBadge";
 
 const NAV_ITEMS = [
@@ -212,6 +213,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <FocusProvider>
       <ShellInner>{children}</ShellInner>
+      <FlashcardReminderWatcher />
     </FocusProvider>
   );
 }

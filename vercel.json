@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "flashcard-reminders": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/notifications/cron",
+      "requestMethod": "POST"
+    }
+  }
+}

@@ -28,7 +28,7 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  if (pathname === "/api/briefing/news") {
+  if (pathname === "/api/briefing/news" || pathname === "/api/notifications/cron") {
     const expected = process.env.CRON_SECRET?.trim();
     if (expected) {
       const headerSecret = request.headers.get("x-cron-secret")?.trim() ?? "";

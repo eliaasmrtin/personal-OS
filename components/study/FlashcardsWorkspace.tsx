@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bell,
+  BellRing,
   CheckCircle2,
   Clock,
   Download,
@@ -40,7 +42,9 @@ import type {
 import { cn, downloadText, formatRelative } from "@/lib/utils";
 import { FlashcardContent } from "./FlashcardContent";
 import { FlashcardModal } from "./FlashcardModal";
+import { FlashcardRemindersModal } from "./FlashcardRemindersModal";
 import { ImageOcclusionModal } from "./ImageOcclusionModal";
+import { getCurrentPushSubscription, loadLocalNotificationPreferences } from "@/lib/push-client";
 import { ImageOcclusionView } from "./ImageOcclusionView";
 import { ReviewSession } from "./ReviewSession";
 import { SubjectIcon } from "./subject-catalog";
@@ -104,8 +108,30 @@ export function FlashcardsWorkspace({
     editing: null,
   });
   const [occlusionOpen, setOcclusionOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
+  const [remindersActive, setRemindersActive] = useState(false);
   const [deletingCard, setDeletingCard] = useState<Flashcard | null>(null);
   const autoStartedRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function checkRemindersState() {
+      if (typeof window === "undefined" || !("Notification" in window)) return;
+      const prefs = loadLocalNotificationPreferences();
+      if (!prefs.enabled || Notification.permission !== "granted") {
+        if (!cancelled) setRemindersActive(false);
+        return;
+      }
+      const sub = await getCurrentPushSubscription();
+      if (!cancelled) {
+        setRemindersActive(Boolean(sub) || Notification.permission === "granted");
+      }
+    }
+    void checkRemindersState();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
 
@@ -309,6 +335,26 @@ export function FlashcardsWorkspace({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setRemindersOpen(true)}
+              title="Configurar recordatorios en móvil y ordenador"
+              className="relative inline-flex items-center gap-1.5 rounded-xl bg-surface hover:bg-elevated border border-white/[0.09] px-3.5 py-2 text-[13px] font-medium text-label transition-colors"
+            >
+              {remindersActive ? (
+                <BellRing className="w-4 h-4 text-sys-green" />
+              ) : (
+                <Bell className="w-4 h-4 text-label-2" />
+              )}
+              <span>Recordatorios</span>
+              {remindersActive && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-sys-green"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => setOcclusionOpen(true)}
@@ -912,6 +958,16 @@ export function FlashcardsWorkspace({
         }
         onClose={() => setOcclusionOpen(false)}
         onCreateCards={onCreateManyFlashcards}
+      />
+
+      {/* Modal recordatorios push */}
+      <FlashcardRemindersModal
+        open={remindersOpen}
+        onClose={() => setRemindersOpen(false)}
+        dueCount={summary.due}
+        currentStreak={stats.currentStreak}
+        todayReviews={stats.todayReviews}
+        onStatusChange={setRemindersActive}
       />
 
       {/* Confirmación de borrado */}
