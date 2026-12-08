@@ -228,23 +228,23 @@ export function buildFlashcardNotificationPayload(params: {
   let body: string;
 
   if (shouldWarnStreak) {
-    title = `Protege tu racha de ${currentStreak} ${currentStreak === 1 ? "día" : "días"}`;
+    title = `🔥 Protege tu racha de ${currentStreak} ${currentStreak === 1 ? "día" : "días"}`;
     body =
       dueCount > 0
-        ? `Tienes ${dueCount} ${dueCount === 1 ? "flashcard pendiente" : "flashcards pendientes"} hoy. Un repaso rápido mantiene tu racha viva.`
+        ? `${dueCount} ${dueCount === 1 ? "flashcard te espera" : "flashcards te esperan"} hoy. Un repaso de 2 min mantiene tu racha viva.`
         : "Aún no has repasado hoy. Haz una sesión corta para conservar tu racha.";
   } else if (dueCount > 0) {
     title =
       dueCount === 1
-        ? "Tienes 1 flashcard pendiente"
-        : `Tienes ${dueCount} flashcards pendientes`;
+        ? "📚 1 flashcard lista para repasar"
+        : `📚 ${dueCount} flashcards listas para repasar`;
     body =
       currentStreak > 0
-        ? `Toca para empezar tu sesión FSRS · Racha actual: ${currentStreak} ${currentStreak === 1 ? "día" : "días"}.`
-        : "Toca para abrir tus flashcards y empezar el repaso de hoy.";
+        ? `🔥 Racha actual: ${currentStreak} ${currentStreak === 1 ? "día" : "días"} · Toca para empezar tu sesión.`
+        : "Toca para abrir tus flashcards y mantener el ritmo.";
   } else {
-    title = "Recordatorio de Flashcards";
-    body = "Estás al día hoy, pero puedes hacer un repaso rápido si quieres adelantar tarjetas.";
+    title = "✨ Flashcards al día";
+    body = "No tienes tarjetas pendientes hoy. Toca si quieres adelantar un repaso rápido.";
   }
 
   return {

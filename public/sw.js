@@ -1,4 +1,4 @@
-const CACHE_NAME = "personal-os-v7";
+const CACHE_NAME = "personal-os-v8";
 const PRECACHE_URLS = [
   "/manifest.json",
   "/icons/icon-192.png",
@@ -105,17 +105,24 @@ self.addEventListener("push", (event) => {
   const icon = typeof payload.icon === "string" ? payload.icon : "/icons/icon-192.png";
   const badge = typeof payload.badge === "string" ? payload.badge : "/icons/icon-192.png";
 
+  const baseOptions = {
+    body,
+    icon,
+    badge,
+    tag,
+    renotify: true,
+    vibrate: [100, 50, 100],
+    data: { url },
+  };
+
   event.waitUntil(
     Promise.all([
-      self.registration.showNotification(title, {
-        body,
-        icon,
-        badge,
-        tag,
-        renotify: true,
-        vibrate: [100, 50, 100],
-        data: { url },
-      }),
+      self.registration
+        .showNotification(title, {
+          ...baseOptions,
+          actions: [{ action: "open", title: "Repasar ahora" }],
+        })
+        .catch(() => self.registration.showNotification(title, baseOptions)),
       self.clients
         .matchAll({ type: "window", includeUncontrolled: true })
         .then((clientList) => {

@@ -260,7 +260,9 @@ export async function getValidGoogleAccessToken(): Promise<{
     });
 
     if (!res.ok) {
-      await clearGoogleSession();
+      if (res.status === 400 || res.status === 401) {
+        await clearGoogleSession();
+      }
       return null;
     }
 

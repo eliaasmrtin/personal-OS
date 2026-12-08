@@ -8,8 +8,38 @@ import {
   sanitizeNextPath,
 } from "@/lib/access-gate";
 
+function getCanonicalRedirectOrigin(request: NextRequest): string | null {
+  const { pathname } = request.nextUrl;
+  if (pathname.startsWith("/api/")) return null;
+
+  const envRedirect = process.env.GOOGLE_REDIRECT_URI?.trim();
+  if (!envRedirect) return null;
+
+  try {
+    const canonicalUrl = new URL(envRedirect);
+    if (canonicalUrl.protocol !== "https:") return null;
+    const reqHostname = request.nextUrl.hostname;
+    if (
+      reqHostname.endsWith(".vercel.app") &&
+      reqHostname.startsWith("personal-os-") &&
+      reqHostname !== canonicalUrl.hostname
+    ) {
+      return canonicalUrl.origin;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+
+  const canonicalOrigin = getCanonicalRedirectOrigin(request);
+  if (canonicalOrigin) {
+    return NextResponse.redirect(new URL(`${pathname}${search}`, canonicalOrigin), 307);
+  }
 
   if (
     pathname === "/api/access/login" ||
