@@ -2,7 +2,7 @@
   "name": "Personal OS",
   "short_name": "Personal OS",
   "description": "Tu sistema operativo personal silencioso: Briefing, Estudio, Economía y Agenda.",
-  "start_url": "/estudio",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#000000",
