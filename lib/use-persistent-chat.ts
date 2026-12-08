@@ -1,6 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ACTIVE_CHAT_PREFIX,
+  readChatDraft,
+  readStoredState,
+  removeStoredState,
+  writeChatDraft,
+  writeStoredState,
+  type PersistedActiveChat,
+} from "./session-state";
 import { getRepository, isSupabaseConfigured, type Repository } from "./storage";
 import { LocalRepository } from "./storage-local";
 import { getSupabase } from "./supabase-client";
@@ -160,9 +169,17 @@ interface UsePersistentChatOptions {
   module: AIConversationModule;
   contextId?: string | null;
   repo?: Repository | null;
+  shouldRestore?: () => boolean;
+  onRestoreMessages?: (messages: ChatMessage[]) => void;
 }
 
-export function usePersistentChat({ module, contextId = null, repo: propRepo }: UsePersistentChatOptions) {
+export function usePersistentChat({
+  module,
+  contextId = null,
+  repo: propRepo,
+  shouldRestore,
+  onRestoreMessages,
+}: UsePersistentChatOptions) {
   const [resolvedRepo, setResolvedRepo] = useState<Repository | null>(propRepo ?? null);
   const [conversations, setConversations] = useState<AIConversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -171,6 +188,16 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
 
   const repoRef = useRef<Repository | null>(propRepo ?? null);
   const activeConvIdRef = useRef<string | null>(null);
+  const contextIdRef = useRef<string | null>(contextId ?? null);
+  const shouldRestoreRef = useRef(shouldRestore);
+  const onRestoreMessagesRef = useRef(onRestoreMessages);
+  const hasRestoredRef = useRef(false);
+
+  useEffect(() => {
+    contextIdRef.current = contextId ?? null;
+    shouldRestoreRef.current = shouldRestore;
+    onRestoreMessagesRef.current = onRestoreMessages;
+  }, [contextId, shouldRestore, onRestoreMessages]);
 
   useEffect(() => {
     if (propRepo) {
@@ -178,10 +205,21 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
     }
   }, [propRepo]);
 
-  const setActiveConvIdSynced = useCallback((id: string | null) => {
-    activeConvIdRef.current = id;
-    setActiveConversationId(id);
-  }, []);
+  const setActiveConvIdSynced = useCallback(
+    (id: string | null) => {
+      activeConvIdRef.current = id;
+      setActiveConversationId(id);
+      if (id) {
+        writeStoredState<PersistedActiveChat>(`${ACTIVE_CHAT_PREFIX}${module}`, {
+          conversationId: id,
+          contextId: contextIdRef.current,
+        });
+      } else {
+        removeStoredState(`${ACTIVE_CHAT_PREFIX}${module}`);
+      }
+    },
+    [module],
+  );
 
   const ensureRepo = useCallback(async (): Promise<Repository> => {
     if (propRepo) {
@@ -223,18 +261,52 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
 
   useEffect(() => {
     let active = true;
+    async function tryRestoreLastChat(r: Repository, list: AIConversation[]) {
+      if (
+        !active ||
+        hasRestoredRef.current ||
+        !onRestoreMessagesRef.current ||
+        activeConvIdRef.current
+      ) {
+        return;
+      }
+      hasRestoredRef.current = true;
+      if (shouldRestoreRef.current && !shouldRestoreRef.current()) {
+        return;
+      }
+      const saved = readStoredState<PersistedActiveChat>(`${ACTIVE_CHAT_PREFIX}${module}`);
+      const savedId = saved?.conversationId;
+      const contextMatches =
+        module !== "estudio" ||
+        !saved?.contextId ||
+        saved.contextId === contextIdRef.current;
+      if (savedId && contextMatches && list.some((c) => c.id === savedId)) {
+        const records = await r.listMessages(savedId).catch(() => null);
+        if (active && records && records.length > 0) {
+          setActiveConvIdSynced(savedId);
+          onRestoreMessagesRef.current(mapRecordsToChatMessages(records));
+        }
+      }
+    }
+
     async function init() {
       try {
         const r = await ensureRepo();
         if (!active) return;
         setResolvedRepo(r);
         const list = await r.listConversations(module, 40);
-        if (active) setConversations(list);
+        if (active) {
+          setConversations(list);
+          await tryRestoreLastChat(r, list);
+        }
       } catch (err) {
         try {
           const local = fallbackToLocalRepo(err);
           const list = await local.listConversations(module, 40);
-          if (active) setConversations(list);
+          if (active) {
+            setConversations(list);
+            await tryRestoreLastChat(local, list);
+          }
         } catch {
           // ignore
         }
@@ -245,8 +317,8 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
     void init();
 
     const sb = !propRepo && isSupabaseConfigured() ? getSupabase() : null;
-    const authSub = sb?.auth.onAuthStateChange((_event, session) => {
-      if (!active) return;
+    const authSub = sb?.auth.onAuthStateChange((event, session) => {
+      if (!active || event === "TOKEN_REFRESHED" || event === "INITIAL_SESSION") return;
       void (async () => {
         const nextRepo = session ? await getRepository() : new LocalRepository();
         if (!active) return;
@@ -269,7 +341,7 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
       authSub?.data.subscription.unsubscribe();
       window.removeEventListener(AI_CONVERSATIONS_UPDATED_EVENT, onUpdated);
     };
-  }, [ensureRepo, fallbackToLocalRepo, module, propRepo, refreshConversations]);
+  }, [ensureRepo, fallbackToLocalRepo, module, propRepo, refreshConversations, setActiveConvIdSynced]);
 
   const activeConversation =
     conversations.find((c) => c.id === activeConversationId) ?? null;
@@ -422,4 +494,75 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
     persistTurnStart,
     persistAssistantReply,
   };
+}
+
+export function useChatDraftPersistence(
+  draftKey: string,
+  value: string,
+  setValue: (v: string) => void,
+  skipRestore?: () => boolean,
+) {
+  const hydratedRef = useRef(false);
+  const latestValueRef = useRef(value);
+  const setValueRef = useRef(setValue);
+  const skipRestoreRef = useRef(skipRestore);
+
+  useEffect(() => {
+    latestValueRef.current = value;
+  }, [value]);
+
+  useEffect(() => {
+    setValueRef.current = setValue;
+    skipRestoreRef.current = skipRestore;
+  }, [setValue, skipRestore]);
+
+  useEffect(() => {
+    if (hydratedRef.current) return;
+    if (skipRestoreRef.current?.()) {
+      hydratedRef.current = true;
+      return;
+    }
+    const saved = readChatDraft(draftKey);
+    if (!saved) {
+      hydratedRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (!latestValueRef.current) {
+        setValueRef.current(saved);
+      }
+      hydratedRef.current = true;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    const t = window.setTimeout(() => {
+      writeChatDraft(draftKey, value);
+    }, 150);
+    return () => window.clearTimeout(t);
+  }, [draftKey, value]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (hydratedRef.current) {
+        writeChatDraft(draftKey, latestValueRef.current);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [draftKey]);
 }

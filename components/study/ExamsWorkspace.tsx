@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Award,
@@ -33,6 +33,14 @@ import {
   STUDY_ENERGY_MODES,
   useStudyRhythm,
 } from "@/lib/study-rhythm";
+import {
+  EXAMS_VIEW_KEY,
+  REVIEW_SESSION_KEY,
+  readStoredState,
+  removeStoredState,
+  writeStoredState,
+  type PersistedReviewSession,
+} from "@/lib/session-state";
 import type { Repository } from "@/lib/storage";
 import type {
   Exam,
@@ -114,7 +122,53 @@ export function ExamsWorkspace({
   const [reviewQueue, setReviewQueue] = useState<{
     cards: Flashcard[];
     title: string;
+    restored?: PersistedReviewSession | null;
   } | null>(null);
+  const restoredViewRef = useRef(false);
+  const restoredReviewRef = useRef(false);
+
+  useEffect(() => {
+    if (restoredViewRef.current) return;
+    restoredViewRef.current = true;
+    const saved = readStoredState<{ view?: ExamsSubView }>(EXAMS_VIEW_KEY);
+    if (!saved?.view || saved.view === "all") return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setView(saved.view!);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!restoredViewRef.current) return;
+    writeStoredState(EXAMS_VIEW_KEY, { view });
+  }, [view]);
+
+  useEffect(() => {
+    if (restoredReviewRef.current || flashcards.length === 0) return;
+    const saved = readStoredState<PersistedReviewSession>(REVIEW_SESSION_KEY);
+    if (!saved || saved.source !== "exams" || !saved.cardIds.length) {
+      restoredReviewRef.current = true;
+      return;
+    }
+    const cardMap = new Map(flashcards.map((c) => [c.id, c]));
+    const cards = saved.cardIds
+      .map((id) => cardMap.get(id))
+      .filter((c): c is Flashcard => Boolean(c));
+    restoredReviewRef.current = true;
+    if (cards.length === 0) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setReviewQueue({ cards, title: saved.deckTitle, restored: saved });
+      onReviewModeChange(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [flashcards, onReviewModeChange]);
 
   const [modalState, setModalState] = useState<{ open: boolean; editing: Exam | null }>({
     open: false,
@@ -143,11 +197,12 @@ export function ExamsWorkspace({
 
   function startReview(cards: Flashcard[], title: string) {
     if (cards.length === 0) return;
-    setReviewQueue({ cards, title });
+    setReviewQueue({ cards, title, restored: null });
     onReviewModeChange(true);
   }
 
   function exitReview() {
+    removeStoredState(REVIEW_SESSION_KEY);
     setReviewQueue(null);
     onReviewModeChange(false);
   }
@@ -248,6 +303,8 @@ export function ExamsWorkspace({
           onOpenNote(subjId, noteId);
         }}
         onExit={exitReview}
+        reviewSource="exams"
+        restoredReview={reviewQueue.restored}
       />
     );
   }

@@ -22,6 +22,12 @@ import {
 } from "@/lib/flashcard-priority";
 import { previewFSRSRatings } from "@/lib/fsrs";
 import { flashcardTypeLabel } from "@/lib/remnote-parser";
+import {
+  REVIEW_SESSION_KEY,
+  removeStoredState,
+  writeStoredState,
+  type PersistedReviewSession,
+} from "@/lib/session-state";
 import type { Repository } from "@/lib/storage";
 import type {
   ChatMessage,
@@ -54,6 +60,8 @@ interface ReviewSessionProps {
   onUpdateCard: (id: string, patch: FlashcardPatch) => Promise<Flashcard>;
   onOpenNote: (subjectId: string, noteId: string) => void;
   onExit: () => void;
+  reviewSource?: "study" | "flashcards" | "exams";
+  restoredReview?: PersistedReviewSession | null;
 }
 
 const RATING_BUTTONS: {
@@ -148,32 +156,45 @@ export function ReviewSession({
   onUpdateCard,
   onOpenNote,
   onExit,
+  reviewSource,
+  restoredReview,
 }: ReviewSessionProps) {
   const [queue, setQueue] = useState<Flashcard[]>(initialQueue);
-  const [completedCount, setCompletedCount] = useState(0);
-  const [totalGoal] = useState(initialQueue.length);
-  const [revealed, setRevealed] = useState(false);
+  const [completedCount, setCompletedCount] = useState(() => restoredReview?.completedCount ?? 0);
+  const [totalGoal] = useState(() => restoredReview?.totalGoal ?? initialQueue.length);
+  const [revealed, setRevealed] = useState(() => restoredReview?.revealed ?? false);
   const [submitting, setSubmitting] = useState(false);
   const [editingCard, setEditingCard] = useState<Flashcard | null>(null);
-  const [scratchpadText, setScratchpadText] = useState("");
+  const [scratchpadText, setScratchpadText] = useState(() => restoredReview?.scratchpadText ?? "");
   const scratchpadEnabled = useSyncExternalStore(
     subscribeScratchpad,
     getScratchpadSnapshot,
     () => false,
   );
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState(() => restoredReview?.elapsedSec ?? 0);
+  const initialElapsedRef = useRef(restoredReview?.elapsedSec ?? 0);
   const startedAtRef = useRef<number | null>(null);
-  const [sessionStats, setSessionStats] = useState({
-    reviewed: 0,
-    again: 0,
-    hard: 0,
-    good: 0,
-    easy: 0,
-  });
+  const [sessionStats, setSessionStats] = useState(
+    () =>
+      restoredReview?.sessionStats ?? {
+        reviewed: 0,
+        again: 0,
+        hard: 0,
+        good: 0,
+        easy: 0,
+      },
+  );
   const [liveStats, setLiveStats] = useState<StudyStats>(stats);
-  const [tutorThreads, setTutorThreads] = useState<Record<string, ChatMessage[]>>({});
+  const [tutorThreads, setTutorThreads] = useState<Record<string, ChatMessage[]>>(
+    () => restoredReview?.tutorThreads ?? {},
+  );
   const [tutorFocusSignal, setTutorFocusSignal] = useState(0);
+
+  const handleExit = useCallback(() => {
+    removeStoredState(REVIEW_SESSION_KEY);
+    onExit();
+  }, [onExit]);
 
   const handleTutorMessagesChange = useCallback(
     (cardId: string, updater: (prev: ChatMessage[]) => ChatMessage[]) => {
@@ -189,7 +210,7 @@ export function ReviewSession({
 
   useEffect(() => {
     if (startedAtRef.current === null) {
-      startedAtRef.current = Date.now();
+      startedAtRef.current = Date.now() - initialElapsedRef.current * 1000;
     }
     if (!currentCard) return;
     const id = window.setInterval(() => {
@@ -199,6 +220,65 @@ export function ReviewSession({
     }, 1000);
     return () => window.clearInterval(id);
   }, [currentCard]);
+
+  const buildPersistSnapshot = useCallback((): PersistedReviewSession | null => {
+    if (!reviewSource || queue.length === 0) return null;
+    const currentElapsed =
+      startedAtRef.current !== null
+        ? Math.floor((Date.now() - startedAtRef.current) / 1000)
+        : elapsedSec;
+    return {
+      source: reviewSource,
+      deckTitle,
+      cardIds: queue.map((c) => c.id),
+      completedCount,
+      totalGoal,
+      revealed,
+      scratchpadText,
+      elapsedSec: currentElapsed,
+      sessionStats,
+      tutorThreads,
+      updatedAt: Date.now(),
+    };
+  }, [
+    reviewSource,
+    queue,
+    deckTitle,
+    completedCount,
+    totalGoal,
+    revealed,
+    scratchpadText,
+    elapsedSec,
+    sessionStats,
+    tutorThreads,
+  ]);
+
+  useEffect(() => {
+    if (!reviewSource) return;
+    if (queue.length === 0) {
+      removeStoredState(REVIEW_SESSION_KEY);
+      return;
+    }
+    const snap = buildPersistSnapshot();
+    if (snap) writeStoredState(REVIEW_SESSION_KEY, snap);
+  }, [reviewSource, queue.length, buildPersistSnapshot]);
+
+  useEffect(() => {
+    if (!reviewSource) return;
+    const flushReview = () => {
+      const snap = buildPersistSnapshot();
+      if (snap) writeStoredState(REVIEW_SESSION_KEY, snap);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushReview();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flushReview);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushReview);
+    };
+  }, [reviewSource, buildPersistSnapshot]);
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const currentSubject = currentCard ? subjectMap.get(currentCard.subjectId) ?? null : null;
 
@@ -354,7 +434,7 @@ export function ReviewSession({
 
       if (e.key === "Escape") {
         e.preventDefault();
-        onExit();
+        handleExit();
         return;
       }
 
@@ -411,7 +491,7 @@ export function ReviewSession({
     handleUndo,
     toggleScratchpad,
     undoStack.length,
-    onExit,
+    handleExit,
   ]);
 
   const progressPct = totalGoal > 0 ? Math.min(100, (completedCount / totalGoal) * 100) : 100;
@@ -484,7 +564,7 @@ export function ReviewSession({
             )}
             <button
               type="button"
-              onClick={onExit}
+              onClick={handleExit}
               className="flex-1 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2.5 text-[13.5px] font-medium text-white transition-colors"
             >
               Volver a Flashcards
@@ -503,7 +583,7 @@ export function ReviewSession({
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              onClick={onExit}
+              onClick={handleExit}
               className="inline-flex items-center gap-1.5 rounded-lg bg-surface border border-white/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -582,7 +662,10 @@ export function ReviewSession({
             {currentCard.noteId && (
               <button
                 type="button"
-                onClick={() => onOpenNote(currentCard.subjectId, currentCard.noteId!)}
+                onClick={() => {
+                  removeStoredState(REVIEW_SESSION_KEY);
+                  onOpenNote(currentCard.subjectId, currentCard.noteId!);
+                }}
                 title="Abrir apunte original"
                 className="inline-flex items-center gap-1 rounded-lg bg-surface border border-white/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
               >

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowUpRight,
   BookmarkCheck,
@@ -31,6 +31,12 @@ import { ensureFinanceSeed } from "@/lib/finance-seed";
 import { isCardDue } from "@/lib/fsrs";
 import { createDemoEmails, createDemoEvents } from "@/lib/google-demo";
 import { ensureSeed } from "@/lib/seed";
+import {
+  BRIEFING_STATE_KEY,
+  readStoredState,
+  writeStoredState,
+  type PersistedBriefingState,
+} from "@/lib/session-state";
 import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
 import { LocalRepository } from "@/lib/storage-local";
 import { useStudyRhythm } from "@/lib/study-rhythm";
@@ -138,6 +144,7 @@ export function BriefingWorkspace() {
   const [savedStudyLinks, setSavedStudyLinks] = useState<
     Record<string, { subjectId: string; noteId: string; subjectName: string }>
   >({});
+  const bootstrappedUserRef = useRef<string | null | undefined>(undefined);
 
   const fetchAndPersistBriefing = useCallback(
     async (
@@ -228,9 +235,20 @@ export function BriefingWorkspace() {
           })
           .catch(() => undefined);
 
+        const savedBriefing = readStoredState<PersistedBriefingState>(BRIEFING_STATE_KEY);
+        if (typeof savedBriefing?.rightOpen === "boolean") {
+          setRightOpen(savedBriefing.rightOpen);
+        }
+
         if (cachedBriefing && cachedBriefing.items.length > 0) {
           setBriefing(cachedBriefing);
-          setSelectedNews(cachedBriefing.items[0] ?? null);
+          const restoredNews =
+            (savedBriefing?.selectedNewsId
+              ? cachedBriefing.items.find((i) => i.id === savedBriefing.selectedNewsId)
+              : null) ??
+            cachedBriefing.items[0] ??
+            null;
+          setSelectedNews(restoredNews);
         } else {
           await fetchAndPersistBriefing(activeRepo, dateKey, prefs, false);
         }
@@ -249,17 +267,21 @@ export function BriefingWorkspace() {
     let active = true;
 
     async function init() {
+      let currentUserId: string | null = "local";
       if (isSupabaseConfigured()) {
         const sb = getSupabase();
         const { data } = (await sb?.auth.getSession()) ?? { data: { session: null } };
         if (!data.session) {
+          bootstrappedUserRef.current = null;
           if (active) {
             setNeedsAuth(true);
             setLoading(false);
           }
           return;
         }
+        currentUserId = data.session.user.id;
       }
+      bootstrappedUserRef.current = currentUserId;
       const r = await getRepository();
       if (!active) return;
       setRepo(r);
@@ -269,11 +291,19 @@ export function BriefingWorkspace() {
     void init();
 
     const sb = isSupabaseConfigured() ? getSupabase() : null;
-    const sub = sb?.auth.onAuthStateChange(async (_event, session) => {
+    const sub = sb?.auth.onAuthStateChange(async (event, session) => {
       if (!active) return;
+      if (event === "SIGNED_OUT") {
+        bootstrappedUserRef.current = null;
+        setNeedsAuth(true);
+        return;
+      }
       if (session) {
+        if (bootstrappedUserRef.current === session.user.id) return;
+        bootstrappedUserRef.current = session.user.id;
         setNeedsAuth(false);
         const r = await getRepository();
+        if (!active) return;
         setRepo(r);
         await bootstrap(r);
       }
@@ -285,7 +315,16 @@ export function BriefingWorkspace() {
     };
   }, [bootstrap]);
 
+  useEffect(() => {
+    if (loading || needsAuth) return;
+    writeStoredState<PersistedBriefingState>(BRIEFING_STATE_KEY, {
+      selectedNewsId: selectedNews?.id ?? null,
+      rightOpen,
+    });
+  }, [loading, needsAuth, selectedNews?.id, rightOpen]);
+
   async function useLocalFallback() {
+    bootstrappedUserRef.current = "local";
     const local = new LocalRepository();
     setNeedsAuth(false);
     setRepo(local);

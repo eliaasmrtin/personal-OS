@@ -41,7 +41,11 @@ import type {
   GlobalAIRequestBody,
   GlobalChatContextToggles,
 } from "@/lib/types";
-import { mediaItemsToAttachments, usePersistentChat } from "@/lib/use-persistent-chat";
+import {
+  mediaItemsToAttachments,
+  useChatDraftPersistence,
+  usePersistentChat,
+} from "@/lib/use-persistent-chat";
 import { cn, formatRelative, uid } from "@/lib/utils";
 
 const CONTEXT_TOGGLES_KEY = "pos:global-chat-context";
@@ -176,6 +180,17 @@ export function GlobalChatWorkspace() {
     setThinkingLevel,
   } = useAIPreferences();
 
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [drafts, setDrafts] = useState<DraftAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [streaming, setStreaming] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [rememberedIds, setRememberedIds] = useState<Set<string>>(new Set());
+
+  const hasInitialUrlQuery = () =>
+    Boolean(new URLSearchParams(window.location.search).get("q")?.trim());
+
   const {
     repo,
     ensureRepo,
@@ -189,15 +204,13 @@ export function GlobalChatWorkspace() {
     deleteConversation,
     persistTurnStart,
     persistAssistantReply,
-  } = usePersistentChat({ module: "global" });
+  } = usePersistentChat({
+    module: "global",
+    shouldRestore: () => !hasInitialUrlQuery(),
+    onRestoreMessages: setMessages,
+  });
 
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState("");
-  const [drafts, setDrafts] = useState<DraftAttachment[]>([]);
-  const [attachError, setAttachError] = useState<string | null>(null);
-  const [streaming, setStreaming] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [rememberedIds, setRememberedIds] = useState<Set<string>>(new Set());
+  useChatDraftPersistence("global", input, setInput, hasInitialUrlQuery);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);

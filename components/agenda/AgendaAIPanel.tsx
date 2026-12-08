@@ -32,7 +32,11 @@ import type {
   WorkspaceAIRequestBody,
   WorkspaceQuickAction,
 } from "@/lib/types";
-import { mediaItemsToAttachments, usePersistentChat } from "@/lib/use-persistent-chat";
+import {
+  mediaItemsToAttachments,
+  useChatDraftPersistence,
+  usePersistentChat,
+} from "@/lib/use-persistent-chat";
 import { cn, uid } from "@/lib/utils";
 
 export interface WorkspaceActionResult {
@@ -90,7 +94,10 @@ export function AgendaAIPanel({
   } = usePersistentChat({
     module: "agenda",
     contextId: focusedEmail?.id ?? null,
+    onRestoreMessages: setMessages,
   });
+
+  useChatDraftPersistence("agenda", input, setInput);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);

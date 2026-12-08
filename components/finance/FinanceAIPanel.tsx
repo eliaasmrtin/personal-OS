@@ -24,7 +24,11 @@ import type {
   FinanceAction,
   FinanceAIRequestBody,
 } from "@/lib/types";
-import { mediaItemsToAttachments, usePersistentChat } from "@/lib/use-persistent-chat";
+import {
+  mediaItemsToAttachments,
+  useChatDraftPersistence,
+  usePersistentChat,
+} from "@/lib/use-persistent-chat";
 import { cn, uid } from "@/lib/utils";
 
 export interface FinanceActionResult {
@@ -75,7 +79,12 @@ export function FinanceAIPanel({
     deleteConversation,
     persistTurnStart,
     persistAssistantReply,
-  } = usePersistentChat({ module: "economia" });
+  } = usePersistentChat({
+    module: "economia",
+    onRestoreMessages: setMessages,
+  });
+
+  useChatDraftPersistence("economia", input, setInput);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);

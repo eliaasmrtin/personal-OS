@@ -34,6 +34,15 @@ import {
   STUDY_ENERGY_MODES,
   useStudyRhythm,
 } from "@/lib/study-rhythm";
+import {
+  FLASHCARDS_FILTERS_KEY,
+  REVIEW_SESSION_KEY,
+  readStoredState,
+  removeStoredState,
+  writeStoredState,
+  type PersistedFlashcardsFilters,
+  type PersistedReviewSession,
+} from "@/lib/session-state";
 import type { Repository } from "@/lib/storage";
 import type {
   Flashcard,
@@ -115,6 +124,7 @@ export function FlashcardsWorkspace({
   const [reviewQueue, setReviewQueue] = useState<{
     cards: Flashcard[];
     title: string;
+    restored?: PersistedReviewSession | null;
   } | null>(null);
 
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
@@ -131,7 +141,39 @@ export function FlashcardsWorkspace({
   const [remindersActive, setRemindersActive] = useState(false);
   const [deletingCard, setDeletingCard] = useState<Flashcard | null>(null);
   const autoStartedRef = useRef(false);
+  const restoredFiltersRef = useRef(false);
+  const restoredReviewRef = useRef(false);
   const { energyMode, setEnergyMode } = useStudyRhythm();
+
+  useEffect(() => {
+    if (restoredFiltersRef.current) return;
+    restoredFiltersRef.current = true;
+    const saved = readStoredState<PersistedFlashcardsFilters>(FLASHCARDS_FILTERS_KEY);
+    if (!saved) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (saved.subjectFilter) setSubjectFilter(saved.subjectFilter);
+      if (saved.stateFilter) setStateFilter(saved.stateFilter);
+      if (saved.priorityFilter) setPriorityFilter(saved.priorityFilter);
+      if (saved.tagFilter) setTagFilter(saved.tagFilter);
+      if (typeof saved.search === "string") setSearch(saved.search);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!restoredFiltersRef.current) return;
+    writeStoredState<PersistedFlashcardsFilters>(FLASHCARDS_FILTERS_KEY, {
+      subjectFilter,
+      stateFilter,
+      priorityFilter,
+      tagFilter,
+      search,
+    });
+  }, [subjectFilter, stateFilter, priorityFilter, tagFilter, search]);
 
   useEffect(() => {
     let cancelled = false;
@@ -302,14 +344,39 @@ export function FlashcardsWorkspace({
     if (cards.length === 0) return;
     // Priorizar por modo (Examen → Activo → Mantenimiento PAU → Sin prioridad) y vencimiento
     const sorted = sortCardsByPriority(cards, notePriorities, cardPriorities);
-    setReviewQueue({ cards: sorted, title });
+    setReviewQueue({ cards: sorted, title, restored: null });
     onReviewModeChange(true);
   }
 
   function exitReview() {
+    removeStoredState(REVIEW_SESSION_KEY);
     setReviewQueue(null);
     onReviewModeChange(false);
   }
+
+  useEffect(() => {
+    if (autoStartDue || restoredReviewRef.current || flashcards.length === 0) return;
+    const saved = readStoredState<PersistedReviewSession>(REVIEW_SESSION_KEY);
+    if (!saved || saved.source !== "flashcards" || !saved.cardIds.length) {
+      restoredReviewRef.current = true;
+      return;
+    }
+    const cardMap = new Map(flashcards.map((c) => [c.id, c]));
+    const cards = saved.cardIds
+      .map((id) => cardMap.get(id))
+      .filter((c): c is Flashcard => Boolean(c));
+    restoredReviewRef.current = true;
+    if (cards.length === 0) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setReviewQueue({ cards, title: saved.deckTitle, restored: saved });
+      onReviewModeChange(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [autoStartDue, flashcards, onReviewModeChange]);
 
   useEffect(() => {
     if (!autoStartDue || autoStartedRef.current) return;
@@ -355,6 +422,8 @@ export function FlashcardsWorkspace({
           onOpenNote(subjId, noteId);
         }}
         onExit={exitReview}
+        reviewSource="flashcards"
+        restoredReview={reviewQueue.restored}
       />
     );
   }

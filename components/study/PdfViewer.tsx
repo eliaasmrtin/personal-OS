@@ -48,6 +48,12 @@ import {
   type PdfAnnotationsDoc,
   type PdfTool,
 } from "@/lib/pdf-annotations";
+import {
+  PDF_VIEW_PREFIX,
+  readStoredState,
+  writeStoredState,
+  type PersistedPdfView,
+} from "@/lib/session-state";
 import type { Repository } from "@/lib/storage";
 import type { PdfAnnotationsContext, PdfDocument } from "@/lib/types";
 import { cn, downloadBlob, formatBytes, nowIso } from "@/lib/utils";
@@ -138,9 +144,17 @@ function PdfViewerInner({
   const [stylusDetected, setStylusDetected] = useState(false);
 
   // Zoom y navegación
-  const [scale, setScale] = useState(1.1);
+  const [initialView] = useState(() =>
+    readStoredState<PersistedPdfView>(`${PDF_VIEW_PREFIX}${pdf.id}`),
+  );
+  const [scale, setScale] = useState(() =>
+    initialView && typeof initialView.scale === "number" && initialView.scale >= 0.5 && initialView.scale <= 2.75
+      ? initialView.scale
+      : 1.1,
+  );
   const [currentPage, setCurrentPage] = useState(1);
   const [exporting, setExporting] = useState(false);
+  const initialPageRestoredRef = useRef(false);
 
   // Anotaciones e historial Undo/Redo
   const [annDoc, setAnnDoc] = useState<PdfAnnotationsDoc>(() => ({
@@ -245,8 +259,61 @@ function PdfViewerInner({
   useEffect(() => {
     if (!pdfDoc || initialFitDoneRef.current) return;
     initialFitDoneRef.current = true;
-    fitToWidth();
-  }, [pdfDoc, fitToWidth]);
+    const hasSavedScale = Boolean(
+      initialView &&
+        typeof initialView.scale === "number" &&
+        initialView.scale >= 0.5 &&
+        initialView.scale <= 2.75,
+    );
+    if (!hasSavedScale) {
+      fitToWidth();
+    }
+  }, [pdfDoc, fitToWidth, initialView]);
+
+  // Restaurar la última página vista al volver al PDF y guardar página/zoom/trazos al pasar a segundo plano
+  useEffect(() => {
+    if (!pdfDoc || numPages <= 0 || initialPageRestoredRef.current) return;
+    initialPageRestoredRef.current = true;
+    const savedPage = initialView?.page;
+    if (typeof savedPage === "number" && savedPage > 1) {
+      const clamped = Math.max(1, Math.min(numPages, savedPage));
+      const timer = window.setTimeout(() => {
+        setCurrentPage(clamped);
+        pageRefs.current.get(clamped)?.scrollIntoView({ behavior: "auto", block: "start" });
+      }, 90);
+      return () => window.clearTimeout(timer);
+    }
+  }, [pdfDoc, numPages, initialView]);
+
+  useEffect(() => {
+    if (!pdfDoc) return;
+    writeStoredState<PersistedPdfView>(`${PDF_VIEW_PREFIX}${pdf.id}`, {
+      page: currentPage,
+      scale,
+    });
+  }, [pdfDoc, pdf.id, currentPage, scale]);
+
+  useEffect(() => {
+    const flushNow = () => {
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        void savePdfAnnotations(latestAnnDocRef.current);
+      }
+      writeStoredState<PersistedPdfView>(`${PDF_VIEW_PREFIX}${pdf.id}`, {
+        page: currentPage,
+        scale,
+      });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushNow();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flushNow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushNow);
+    };
+  }, [pdf.id, currentPage, scale]);
 
   // Medir el ancho visible del visor para expandir el lienzo a toda la zona gris
   useEffect(() => {

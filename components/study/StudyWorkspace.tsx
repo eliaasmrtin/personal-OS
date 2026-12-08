@@ -41,6 +41,15 @@ import {
 } from "@/lib/pdf-annotations";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import { ensureSeed } from "@/lib/seed";
+import {
+  REVIEW_SESSION_KEY,
+  STUDY_STATE_KEY,
+  readStoredState,
+  removeStoredState,
+  writeStoredState,
+  type PersistedReviewSession,
+  type PersistedStudyState,
+} from "@/lib/session-state";
 import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
 import { LocalRepository } from "@/lib/storage-local";
 import { getSupabase } from "@/lib/supabase-client";
@@ -136,6 +145,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
   const [directReviewQueue, setDirectReviewQueue] = useState<{
     cards: Flashcard[];
     title: string;
+    restored?: PersistedReviewSession | null;
   } | null>(null);
   const [aiPdfId, setAiPdfId] = useState<string | null>(null);
   const [revealFolderRequest, setRevealFolderRequest] = useState<{
@@ -146,6 +156,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
   const editorRef = useRef<NoteEditorHandle>(null);
   const pdfViewerRef = useRef<PdfViewerHandle>(null);
   const emptyMdInputRef = useRef<HTMLInputElement>(null);
+  const bootstrappedUserRef = useRef<string | null | undefined>(undefined);
 
   const {
     notePriorities,
@@ -217,38 +228,63 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
           typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
         const requestedTab = params?.get("tab");
         const requestedAutoStart = params?.get("autostart") === "1";
+        const requestedSubject = params?.get("subject");
+        const requestedNote = params?.get("note");
+        const requestedPdf = params?.get("pdf");
+        const requestedFolder = params?.get("folder");
+
+        const savedStudy = readStoredState<PersistedStudyState>(STUDY_STATE_KEY);
+        if (typeof savedStudy?.leftOpen === "boolean") setLeftOpen(savedStudy.leftOpen);
+        if (typeof savedStudy?.rightOpen === "boolean") setRightOpen(savedStudy.rightOpen);
+
         if (requestedTab === "flashcards" || requestedTab === "exams") {
           setSubTab(requestedTab);
-        }
-        if (requestedAutoStart) {
+        } else if (requestedAutoStart) {
           setSubTab("flashcards");
           setAutoStartFlashcards(true);
+        } else if (initialTab === "notes" && savedStudy?.subTab) {
+          setSubTab(savedStudy.subTab);
         }
 
         if (list.length > 0) {
-          const requestedSubject = params?.get("subject");
-          const requestedNote = params?.get("note");
-          const requestedPdf = params?.get("pdf");
-          const requestedFolder = params?.get("folder");
-          const targetSubject =
-            requestedSubject && list.some((s) => s.id === requestedSubject)
-              ? requestedSubject
+          const hasExplicitSubject = Boolean(
+            requestedSubject && list.some((s) => s.id === requestedSubject),
+          );
+          const targetSubject = hasExplicitSubject
+            ? requestedSubject!
+            : savedStudy?.subjectId && list.some((s) => s.id === savedStudy.subjectId)
+              ? savedStudy.subjectId
               : list[0].id;
+
+          const useSavedInsideSubject = !hasExplicitSubject && targetSubject === savedStudy?.subjectId;
+          const preferredNote =
+            requestedNote ?? (useSavedInsideSubject ? (savedStudy?.noteId ?? null) : null);
+          const preferredPdf =
+            requestedPdf ?? (useSavedInsideSubject ? (savedStudy?.pdfId ?? null) : null);
 
           setActiveSubjectId(targetSubject);
           const loaded = await loadSubjectData(
             activeRepo,
             targetSubject,
-            requestedNote,
-            requestedPdf,
+            preferredNote,
+            preferredPdf,
           );
+          if (
+            !preferredPdf &&
+            useSavedInsideSubject &&
+            savedStudy?.aiPdfId &&
+            loaded.pdfList.some((p) => p.id === savedStudy.aiPdfId)
+          ) {
+            setAiPdfId(savedStudy.aiPdfId);
+          }
+
           const folderToReveal =
             requestedFolder ??
-            (requestedNote
-              ? loaded.noteList.find((n) => n.id === requestedNote)?.folderId
+            (preferredNote
+              ? loaded.noteList.find((n) => n.id === preferredNote)?.folderId
               : null) ??
-            (requestedPdf
-              ? loaded.pdfList.find((p) => p.id === requestedPdf)?.folderId
+            (preferredPdf
+              ? loaded.pdfList.find((p) => p.id === preferredPdf)?.folderId
               : null) ??
             null;
           if (folderToReveal && loaded.folderList.some((f) => f.id === folderToReveal)) {
@@ -261,13 +297,37 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
           setActiveNoteId(null);
           setActivePdfId(null);
         }
+
+        if (
+          initialTab === "notes" &&
+          !requestedTab &&
+          !requestedAutoStart &&
+          !requestedNote &&
+          !requestedPdf
+        ) {
+          const savedReview = readStoredState<PersistedReviewSession>(REVIEW_SESSION_KEY);
+          if (savedReview?.source === "study" && savedReview.cardIds.length > 0) {
+            const cardMap = new Map(allCards.map((c) => [c.id, c]));
+            const restoredCards = savedReview.cardIds
+              .map((id) => cardMap.get(id))
+              .filter((c): c is Flashcard => Boolean(c));
+            if (restoredCards.length > 0) {
+              setDirectReviewQueue({
+                cards: restoredCards,
+                title: savedReview.deckTitle,
+                restored: savedReview,
+              });
+              setFocusMode(true);
+            }
+          }
+        }
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : "No se pudieron cargar los apuntes.");
       } finally {
         setLoading(false);
       }
     },
-    [loadSubjectData],
+    [initialTab, loadSubjectData, setFocusMode],
   );
 
   // Inicialización del repositorio (Supabase con sesión o fallback local)
@@ -275,17 +335,21 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
     let active = true;
 
     async function init() {
+      let currentUserId: string | null = "local";
       if (isSupabaseConfigured()) {
         const sb = getSupabase();
         const { data } = (await sb?.auth.getSession()) ?? { data: { session: null } };
         if (!data.session) {
+          bootstrappedUserRef.current = null;
           if (active) {
             setNeedsAuth(true);
             setLoading(false);
           }
           return;
         }
+        currentUserId = data.session.user.id;
       }
+      bootstrappedUserRef.current = currentUserId;
       const r = await getRepository();
       if (!active) return;
       setRepo(r);
@@ -295,11 +359,19 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
     void init();
 
     const sb = isSupabaseConfigured() ? getSupabase() : null;
-    const sub = sb?.auth.onAuthStateChange(async (_event, session) => {
+    const sub = sb?.auth.onAuthStateChange(async (event, session) => {
       if (!active) return;
+      if (event === "SIGNED_OUT") {
+        bootstrappedUserRef.current = null;
+        setNeedsAuth(true);
+        return;
+      }
       if (session) {
+        if (bootstrappedUserRef.current === session.user.id) return;
+        bootstrappedUserRef.current = session.user.id;
         setNeedsAuth(false);
         const r = await getRepository();
+        if (!active) return;
         setRepo(r);
         await bootstrap(r);
       }
@@ -310,6 +382,31 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
       sub?.data.subscription.unsubscribe();
     };
   }, [bootstrap]);
+
+  useEffect(() => {
+    if (loading || needsAuth) return;
+    const existing = readStoredState<PersistedStudyState>(STUDY_STATE_KEY);
+    writeStoredState<PersistedStudyState>(STUDY_STATE_KEY, {
+      subTab: initialTab === "notes" ? subTab : existing?.subTab,
+      subjectId: activeSubjectId,
+      noteId: activeNoteId,
+      pdfId: activePdfId,
+      aiPdfId,
+      leftOpen,
+      rightOpen,
+    });
+  }, [
+    loading,
+    needsAuth,
+    initialTab,
+    subTab,
+    activeSubjectId,
+    activeNoteId,
+    activePdfId,
+    aiPdfId,
+    leftOpen,
+    rightOpen,
+  ]);
 
   // Navegación directa desde el buscador global de archivos (⌘K)
   useEffect(() => {
@@ -371,6 +468,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
   }, [repo, activeSubjectId, folders, notes, pdfs, loadSubjectData, setFocusMode]);
 
   async function useLocalFallback() {
+    bootstrappedUserRef.current = "local";
     const local = new LocalRepository();
     setNeedsAuth(false);
     setRepo(local);
@@ -1359,14 +1457,18 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
           onRate={handleRateFlashcard}
           onUpdateCard={handleUpdateFlashcard}
           onOpenNote={(subjId, noteId) => {
+            removeStoredState(REVIEW_SESSION_KEY);
             setDirectReviewQueue(null);
             setFocusMode(false);
             void handleOpenNoteFromFlashcard(subjId, noteId);
           }}
           onExit={() => {
+            removeStoredState(REVIEW_SESSION_KEY);
             setDirectReviewQueue(null);
             setFocusMode(false);
           }}
+          reviewSource="study"
+          restoredReview={directReviewQueue.restored}
         />
       ) : subTab === "flashcards" ? (
         <FlashcardsWorkspace

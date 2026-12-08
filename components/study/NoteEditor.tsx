@@ -22,6 +22,15 @@ import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { Modal } from "@/components/ui/Modal";
 import { FLASHCARD_PRIORITIES, FLASHCARD_PRIORITY_META } from "@/lib/flashcard-priority";
 import { flashcardTypeLabel, parseRemNoteMarkdown } from "@/lib/remnote-parser";
+import {
+  NOTE_DRAFT_PREFIX,
+  NOTE_SCROLL_PREFIX,
+  readStoredState,
+  removeStoredState,
+  resolveInitialNoteDraft,
+  saveNoteDraft,
+  writeStoredState,
+} from "@/lib/session-state";
 import type { FlashcardPriority, Note } from "@/lib/types";
 import { cn, countWords, downloadBlob, downloadText, slugify } from "@/lib/utils";
 import {
@@ -129,14 +138,18 @@ export function NoteEditor({
   onReviewNoteFlashcards,
   onGenerateAiFlashcards,
 }: NoteEditorProps) {
-  const [title, setTitle] = useState(note.title);
-  const [content, setContent] = useState(note.content);
+  const [initialDraft] = useState(() => resolveInitialNoteDraft(note));
+
+  const [title, setTitle] = useState(initialDraft.title);
+  const [content, setContent] = useState(initialDraft.content);
   const [view, setView] = useState<EditorViewMode>(() => {
     const saved = getNoteEditorModePref(note.id);
     if (saved) return saved;
     return typeof window !== "undefined" && window.innerWidth < 768 ? "write" : "split";
   });
-  const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving">("saved");
+  const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving">(
+    initialDraft.dirty ? "dirty" : "saved",
+  );
   const [guideOpen, setGuideOpen] = useState(false);
   const [priorityOpen, setPriorityOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -148,8 +161,14 @@ export function NoteEditor({
   const guideRef = useRef<HTMLDivElement>(null);
   const priorityRef = useRef<HTMLDivElement>(null);
   const exportRef = useRef<HTMLDivElement>(null);
-  const latestRef = useRef({ id: note.id, title: note.title, content: note.content, dirty: false });
+  const latestRef = useRef({
+    id: note.id,
+    title: initialDraft.title,
+    content: initialDraft.content,
+    dirty: initialDraft.dirty,
+  });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushSaveRef = useRef<() => Promise<void>>(async () => {});
 
   function changeView(nextView: EditorViewMode) {
     setView(nextView);
@@ -180,9 +199,38 @@ export function NoteEditor({
     [content, note.id],
   );
 
-  // Flush al desmontar (al cambiar de apunte con key={note.id} o salir de la página)
+  // Flush al desmontar, al pasar a segundo plano o al recargar (mantiene el borrador local si estaba pendiente)
   useEffect(() => {
+    if (latestRef.current.dirty) {
+      void flushSaveRef.current();
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        const snap = latestRef.current;
+        if (snap.dirty) {
+          saveNoteDraft(snap.id, snap.title, snap.content);
+          void flushSaveRef.current();
+        }
+        if (textareaRef.current) {
+          writeStoredState<number>(`${NOTE_SCROLL_PREFIX}${snap.id}`, textareaRef.current.scrollTop);
+        }
+      }
+    };
+    const onPageHide = () => {
+      const snap = latestRef.current;
+      if (snap.dirty) {
+        saveNoteDraft(snap.id, snap.title, snap.content);
+        void flushSaveRef.current();
+      }
+      if (textareaRef.current) {
+        writeStoredState<number>(`${NOTE_SCROLL_PREFIX}${snap.id}`, textareaRef.current.scrollTop);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
       if (timerRef.current) clearTimeout(timerRef.current);
       const snap = latestRef.current;
       if (snap.dirty) {
@@ -191,8 +239,20 @@ export function NoteEditor({
     };
   }, [onSave]);
 
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const savedScroll = readStoredState<number>(`${NOTE_SCROLL_PREFIX}${note.id}`);
+    if (typeof savedScroll === "number" && savedScroll > 0) {
+      requestAnimationFrame(() => {
+        if (textareaRef.current) textareaRef.current.scrollTop = savedScroll;
+      });
+    }
+  }, [note.id]);
+
   function scheduleSave(nextTitle: string, nextContent: string) {
     latestRef.current = { id: note.id, title: nextTitle, content: nextContent, dirty: true };
+    saveNoteDraft(note.id, nextTitle, nextContent);
     setSaveState("dirty");
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
@@ -209,9 +269,19 @@ export function NoteEditor({
     if (!snap.dirty) return;
     setSaveState("saving");
     snap.dirty = false;
-    await onSave(snap.id, { title: snap.title, content: snap.content });
-    setSaveState("saved");
+    try {
+      await onSave(snap.id, { title: snap.title, content: snap.content });
+      removeStoredState(`${NOTE_DRAFT_PREFIX}${snap.id}`);
+      setSaveState("saved");
+    } catch {
+      snap.dirty = true;
+      setSaveState("dirty");
+    }
   }
+
+  useEffect(() => {
+    flushSaveRef.current = flushSave;
+  });
 
   useImperativeHandle(ref, () => ({
     appendMarkdown(markdown: string) {
@@ -678,6 +748,12 @@ export function NoteEditor({
                 }}
                 onKeyDown={handleKeyDown}
                 onSelect={handleSelect}
+                onScroll={(e) => {
+                  writeStoredState<number>(
+                    `${NOTE_SCROLL_PREFIX}${note.id}`,
+                    e.currentTarget.scrollTop,
+                  );
+                }}
                 onMouseUp={handleSelect}
                 onKeyUp={handleSelect}
                 spellCheck={false}

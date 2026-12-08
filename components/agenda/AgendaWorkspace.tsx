@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarDays,
   CheckCircle2,
@@ -15,6 +15,12 @@ import {
 import { Modal } from "@/components/ui/Modal";
 import { ResizableAside } from "@/components/ui/ResizablePanel";
 import { createDemoEmails, createDemoEvents } from "@/lib/google-demo";
+import {
+  AGENDA_STATE_KEY,
+  readStoredState,
+  writeStoredState,
+  type PersistedAgendaState,
+} from "@/lib/session-state";
 import type {
   CalendarEventInput,
   CalendarEventItem,
@@ -77,6 +83,7 @@ export function AgendaWorkspace() {
   const [eventModalDate, setEventModalDate] = useState<string | undefined>(undefined);
   const [setupGuideOpen, setSetupGuideOpen] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const stateHydratedRef = useRef(false);
 
   const loadCalendar = useCallback(async () => {
     setLoadingCal(true);
@@ -143,14 +150,33 @@ export function AgendaWorkspace() {
     let active = true;
 
     async function init() {
-      // Leer preferencia local de modo demo y query params de URL
+      let initialFilter: MailFilter = "priority";
+      let initialQuery = "";
+      // Leer preferencia local de modo demo, estado guardado y query params de URL
       try {
         const storedDemo = window.localStorage.getItem(AGENDA_DEMO_KEY);
         if (storedDemo === "0" && active) setDemoEnabled(false);
 
+        const saved = readStoredState<PersistedAgendaState>(AGENDA_STATE_KEY);
         const params = new URLSearchParams(window.location.search);
         const tab = params.get("tab");
-        if (tab === "mail" && active) setSection("mail");
+        if (tab === "mail" && active) {
+          setSection("mail");
+        } else if (saved?.section && active) {
+          setSection(saved.section);
+        }
+        if (saved && active) {
+          if (saved.mailFilter) {
+            initialFilter = saved.mailFilter;
+            setMailFilter(saved.mailFilter);
+          }
+          if (typeof saved.mailQuery === "string") {
+            initialQuery = saved.mailQuery;
+            setMailQuery(saved.mailQuery);
+          }
+          if (saved.selectedEmailId !== undefined) setSelectedEmailId(saved.selectedEmailId);
+          if (typeof saved.rightOpen === "boolean") setRightOpen(saved.rightOpen);
+        }
         if (params.get("google_connected") === "1" && active) {
           setBannerMsg({ kind: "ok", text: "Cuenta de Google conectada correctamente." });
           window.history.replaceState({}, "", window.location.pathname);
@@ -168,6 +194,8 @@ export function AgendaWorkspace() {
         }
       } catch {
         // ignore
+      } finally {
+        stateHydratedRef.current = true;
       }
 
       try {
@@ -178,7 +206,7 @@ export function AgendaWorkspace() {
         setStatusLoaded(true);
 
         if (st.connected) {
-          await Promise.all([loadCalendar(), loadMail("priority", "")]);
+          await Promise.all([loadCalendar(), loadMail(initialFilter, initialQuery)]);
         }
       } catch {
         if (active) setStatusLoaded(true);
@@ -190,6 +218,17 @@ export function AgendaWorkspace() {
       active = false;
     };
   }, [loadCalendar, loadMail]);
+
+  useEffect(() => {
+    if (!stateHydratedRef.current) return;
+    writeStoredState<PersistedAgendaState>(AGENDA_STATE_KEY, {
+      section,
+      mailFilter,
+      mailQuery,
+      selectedEmailId,
+      rightOpen,
+    });
+  }, [section, mailFilter, mailQuery, selectedEmailId, rightOpen]);
 
   // Refrescar Gmail cuando cambia el filtro o búsqueda (con pequeño debounce)
   useEffect(() => {

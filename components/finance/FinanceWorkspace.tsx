@@ -22,6 +22,12 @@ import {
   MACRO_RADAR_ITEMS,
 } from "@/lib/finance-catalog";
 import { ensureFinanceSeed } from "@/lib/finance-seed";
+import {
+  FINANCE_STATE_KEY,
+  readStoredState,
+  writeStoredState,
+  type PersistedFinanceState,
+} from "@/lib/session-state";
 import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
 import { LocalRepository } from "@/lib/storage-local";
 import { getSupabase } from "@/lib/supabase-client";
@@ -73,6 +79,7 @@ export function FinanceWorkspace() {
   const [rightOpen, setRightOpen] = useState(true);
   const [aiExpanded, setAiExpanded] = useState(false);
   const [mobileAiOpen, setMobileAiOpen] = useState(false);
+  const bootstrappedUserRef = useRef<string | null | undefined>(undefined);
 
   const [positionModal, setPositionModal] = useState<{
     open: boolean;
@@ -114,6 +121,13 @@ export function FinanceWorkspace() {
         setAccounts(accList);
         setPositions(posList);
         setTransactions(txList);
+        const savedFinance = readStoredState<PersistedFinanceState>(FINANCE_STATE_KEY);
+        if (savedFinance?.inspectedSymbol) {
+          setInspectedSymbol(savedFinance.inspectedSymbol);
+        }
+        if (typeof savedFinance?.rightOpen === "boolean") {
+          setRightOpen(savedFinance.rightOpen);
+        }
         void refreshQuotes(posList.map((p) => p.ticker));
       } catch (err) {
         setErrorBanner(err instanceof Error ? err.message : "No se pudieron cargar los datos.");
@@ -128,17 +142,21 @@ export function FinanceWorkspace() {
     let active = true;
 
     async function init() {
+      let currentUserId: string | null = "local";
       if (isSupabaseConfigured()) {
         const sb = getSupabase();
         const { data } = (await sb?.auth.getSession()) ?? { data: { session: null } };
         if (!data.session) {
+          bootstrappedUserRef.current = null;
           if (active) {
             setNeedsAuth(true);
             setLoading(false);
           }
           return;
         }
+        currentUserId = data.session.user.id;
       }
+      bootstrappedUserRef.current = currentUserId;
       const r = await getRepository();
       if (!active) return;
       setRepo(r);
@@ -148,11 +166,19 @@ export function FinanceWorkspace() {
     void init();
 
     const sb = isSupabaseConfigured() ? getSupabase() : null;
-    const sub = sb?.auth.onAuthStateChange(async (_event, session) => {
+    const sub = sb?.auth.onAuthStateChange(async (event, session) => {
       if (!active) return;
+      if (event === "SIGNED_OUT") {
+        bootstrappedUserRef.current = null;
+        setNeedsAuth(true);
+        return;
+      }
       if (session) {
+        if (bootstrappedUserRef.current === session.user.id) return;
+        bootstrappedUserRef.current = session.user.id;
         setNeedsAuth(false);
         const r = await getRepository();
+        if (!active) return;
         setRepo(r);
         await bootstrap(r);
       }
@@ -185,6 +211,14 @@ export function FinanceWorkspace() {
     };
   }, [repo, positions, refreshQuotes]);
 
+  useEffect(() => {
+    if (loading || needsAuth) return;
+    writeStoredState<PersistedFinanceState>(FINANCE_STATE_KEY, {
+      inspectedSymbol,
+      rightOpen,
+    });
+  }, [loading, needsAuth, inspectedSymbol, rightOpen]);
+
   function inspectAsset(symbol: string) {
     setInspectedSymbol(symbol.toUpperCase());
     explorerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -204,6 +238,7 @@ export function FinanceWorkspace() {
   }
 
   async function useLocalFallback() {
+    bootstrappedUserRef.current = "local";
     const local = new LocalRepository();
     setNeedsAuth(false);
     setRepo(local);

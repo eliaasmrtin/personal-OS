@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -10,6 +10,12 @@ import {
   Trash2,
   Video,
 } from "lucide-react";
+import {
+  CALENDAR_STATE_KEY,
+  readStoredState,
+  writeStoredState,
+  type PersistedCalendarState,
+} from "@/lib/session-state";
 import type { CalendarEventItem, CalendarViewMode } from "@/lib/types";
 import { cn, getLocalDateKey, sanitizeExternalUrl } from "@/lib/utils";
 
@@ -81,6 +87,35 @@ export function CalendarSection({
   const [selectedEvent, setSelectedEvent] = useState<CalendarEventItem | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const restoredCalRef = useRef(false);
+
+  useEffect(() => {
+    if (restoredCalRef.current) return;
+    restoredCalRef.current = true;
+    const saved = readStoredState<PersistedCalendarState>(CALENDAR_STATE_KEY);
+    if (!saved) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (saved.view) setView(saved.view);
+      if (saved.selectedDayKey && /^\d{4}-\d{2}-\d{2}$/.test(saved.selectedDayKey)) {
+        setSelectedDayKey(saved.selectedDayKey);
+        const parsed = new Date(`${saved.selectedDayKey}T12:00:00`);
+        if (!Number.isNaN(parsed.getTime())) setCursorDate(parsed);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!restoredCalRef.current) return;
+    writeStoredState<PersistedCalendarState>(CALENDAR_STATE_KEY, {
+      view,
+      selectedDayKey,
+    });
+  }, [view, selectedDayKey]);
 
   const todayKey = getLocalDateKey();
 

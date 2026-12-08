@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   CalendarDays,
   GraduationCap,
@@ -16,6 +16,11 @@ import {
   Wallet,
 } from "lucide-react";
 import { OPEN_FILE_SEARCH_EVENT } from "@/lib/file-search";
+import {
+  APP_SESSION_ACTIVE_KEY,
+  readLastRoute,
+  saveLastRoute,
+} from "@/lib/session-state";
 import { cn } from "@/lib/utils";
 import { ResizeHandle, useResizableWidth } from "@/components/ui/ResizablePanel";
 import { FocusProvider, useFocusMode } from "./FocusContext";
@@ -55,9 +60,11 @@ function getCollapsedSnapshot(): boolean {
 }
 
 function ShellInner({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
   const pathname = usePathname();
   const { focusMode } = useFocusMode();
   const [searchOpen, setSearchOpen] = useState(false);
+  const coldRestoreCheckedRef = useRef(false);
   const collapsed = useSyncExternalStore(subscribeCollapsed, getCollapsedSnapshot, () => false);
   const { width, isDragging, getHandleProps } = useResizableWidth({
     storageKey: "pos:width:app-nav",
@@ -67,6 +74,48 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   });
 
   const isLoginRoute = pathname === "/login" || pathname.startsWith("/login/");
+
+  useEffect(() => {
+    if (isLoginRoute) return;
+
+    let wasActiveSession = true;
+    if (!coldRestoreCheckedRef.current) {
+      coldRestoreCheckedRef.current = true;
+      try {
+        wasActiveSession = window.sessionStorage.getItem(APP_SESSION_ACTIVE_KEY) === "1";
+        window.sessionStorage.setItem(APP_SESSION_ACTIVE_KEY, "1");
+      } catch {
+        wasActiveSession = true;
+      }
+
+      if (!wasActiveSession && pathname === "/" && !window.location.search) {
+        const savedRoute = readLastRoute();
+        if (savedRoute && savedRoute !== "/") {
+          router.replace(savedRoute);
+          return;
+        }
+      }
+    }
+
+    saveLastRoute(`${pathname}${window.location.search}`);
+  }, [isLoginRoute, pathname, router]);
+
+  useEffect(() => {
+    if (isLoginRoute) return;
+
+    const persistNow = () => {
+      saveLastRoute(`${window.location.pathname}${window.location.search}`);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") persistNow();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", persistNow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", persistNow);
+    };
+  }, [isLoginRoute]);
 
   useEffect(() => {
     if (isLoginRoute) return;

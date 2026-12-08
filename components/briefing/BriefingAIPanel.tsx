@@ -32,7 +32,11 @@ import type {
   ChatAttachmentMeta,
   ChatMessage,
 } from "@/lib/types";
-import { mediaItemsToAttachments, usePersistentChat } from "@/lib/use-persistent-chat";
+import {
+  mediaItemsToAttachments,
+  useChatDraftPersistence,
+  usePersistentChat,
+} from "@/lib/use-persistent-chat";
 import { cn, sanitizeExternalUrl, uid } from "@/lib/utils";
 
 interface BriefingAIPanelProps {
@@ -87,7 +91,10 @@ export function BriefingAIPanel({
   } = usePersistentChat({
     module: "briefing",
     contextId: selectedNews?.id ?? null,
+    onRestoreMessages: setMessages,
   });
+
+  useChatDraftPersistence("briefing", input, setInput);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
