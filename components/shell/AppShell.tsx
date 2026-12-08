@@ -237,7 +237,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           aria-label="Navegación móvil"
           className="md:hidden shrink-0 z-40 glass border-t border-white/[0.08] pb-safe px-safe"
         >
-          <div className="grid grid-cols-8 h-14">
+          <div className="grid grid-cols-7 h-14">
             {NAV_ITEMS.map(({ href, short, Icon }) => {
               const active = isActive(href);
               return (
@@ -245,7 +245,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   key={href}
                   href={href}
                   className={cn(
-                    "flex flex-col items-center justify-center gap-0.5 text-[9.5px] font-medium transition-colors",
+                    "flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors",
                     active ? "text-accent" : "text-label-3 active:text-label-2",
                   )}
                 >
@@ -254,7 +254,6 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 </Link>
               );
             })}
-            <AIStatusControl variant="mobile" />
           </div>
         </nav>
       )}
