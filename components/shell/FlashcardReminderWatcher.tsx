@@ -6,17 +6,25 @@ import {
   buildFlashcardNotificationPayload,
   findMatchingReminderSlot,
   getZonedNowParts,
+  normalizeNotificationPreferences,
+  type NotificationPreferences,
 } from "@/lib/notification-schedule";
 import {
+  detectDeviceInfo,
+  getCurrentPushSubscription,
   getLastTriggeredReminderSlot,
+  getSupabaseAccessToken,
   loadLocalNotificationPreferences,
   REMINDER_PREFS_EVENT,
+  saveLocalNotificationPreferences,
   setLastTriggeredReminderSlot,
   showLocalServiceWorkerNotification,
 } from "@/lib/push-client";
 import { getRepository } from "@/lib/storage";
 
 const CHECK_INTERVAL_MS = 60_000;
+const REMOTE_SYNC_THROTTLE_MS = 10 * 60_000;
+const PUSH_SYNC_SESSION_KEY = "pos:push-subscription-synced";
 
 export function FlashcardReminderWatcher() {
   useEffect(() => {
@@ -24,6 +32,70 @@ export function FlashcardReminderWatcher() {
 
     let cancelled = false;
     let running = false;
+    let lastRemoteSyncAt = 0;
+
+    async function syncRemoteNotificationState(force = false) {
+      if (cancelled) return;
+      const nowMs = Date.now();
+      if (!force && nowMs - lastRemoteSyncAt < REMOTE_SYNC_THROTTLE_MS) return;
+
+      const token = await getSupabaseAccessToken();
+      if (!token || cancelled) return;
+      lastRemoteSyncAt = nowMs;
+
+      try {
+        const prefsRes = await fetch("/api/notifications/preferences", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (prefsRes.ok && !cancelled) {
+          const data = (await prefsRes.json()) as {
+            preferences?: Partial<NotificationPreferences>;
+          };
+          if (data.preferences) {
+            saveLocalNotificationPreferences(normalizeNotificationPreferences(data.preferences));
+          }
+        }
+      } catch {
+        // ignore network errors
+      }
+
+      if (cancelled || Notification.permission !== "granted") return;
+
+      let alreadySyncedSession = false;
+      try {
+        alreadySyncedSession = sessionStorage.getItem(PUSH_SYNC_SESSION_KEY) === "1";
+      } catch {
+        alreadySyncedSession = false;
+      }
+      if (alreadySyncedSession) return;
+
+      try {
+        const sub = await getCurrentPushSubscription();
+        if (!sub || cancelled) return;
+        const info = detectDeviceInfo();
+        const res = await fetch("/api/notifications/subscriptions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            subscription: sub.toJSON(),
+            deviceLabel: info.label,
+            platform: info.platform,
+          }),
+        });
+        if (res.ok) {
+          try {
+            sessionStorage.setItem(PUSH_SYNC_SESSION_KEY, "1");
+          } catch {
+            // ignore storage errors
+          }
+        }
+      } catch {
+        // ignore push sync errors
+      }
+    }
 
     async function checkAndNotify() {
       if (cancelled || running) return;
@@ -86,27 +158,30 @@ export function FlashcardReminderWatcher() {
       }
     }
 
-    void checkAndNotify();
+    void syncRemoteNotificationState(true).then(() => checkAndNotify());
     const timer = window.setInterval(() => {
       void checkAndNotify();
     }, CHECK_INTERVAL_MS);
 
-    const onVisibilityOrPrefs = () => {
+    const onVisibilityOrFocus = () => {
       if (document.visibilityState === "visible") {
-        void checkAndNotify();
+        void syncRemoteNotificationState(false).then(() => checkAndNotify());
       }
     };
+    const onPrefsEvent = () => {
+      void checkAndNotify();
+    };
 
-    window.addEventListener("focus", onVisibilityOrPrefs);
-    document.addEventListener("visibilitychange", onVisibilityOrPrefs);
-    window.addEventListener(REMINDER_PREFS_EVENT, onVisibilityOrPrefs);
+    window.addEventListener("focus", onVisibilityOrFocus);
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener(REMINDER_PREFS_EVENT, onPrefsEvent);
 
     return () => {
       cancelled = true;
       window.clearInterval(timer);
-      window.removeEventListener("focus", onVisibilityOrPrefs);
-      document.removeEventListener("visibilitychange", onVisibilityOrPrefs);
-      window.removeEventListener(REMINDER_PREFS_EVENT, onVisibilityOrPrefs);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener(REMINDER_PREFS_EVENT, onPrefsEvent);
     };
   }, []);
 

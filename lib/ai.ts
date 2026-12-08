@@ -102,6 +102,8 @@ export function sanitizeAIErrorMessage(err: unknown): string {
   const envSecrets = [
     process.env.GEMINI_API_KEY,
     process.env.GOOGLE_API_KEY,
+    process.env.VERTEX_API_KEY,
+    process.env.GOOGLE_CLOUD_API_KEY,
     process.env.GOOGLE_CLOUD_CREDENTIALS_JSON,
     process.env.OPENROUTER_API_KEY,
     process.env.GROQ_API_KEY,

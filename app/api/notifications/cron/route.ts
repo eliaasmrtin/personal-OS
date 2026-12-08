@@ -34,6 +34,7 @@ interface SubRow {
 async function authorizeCron(req: Request): Promise<NextResponse | null> {
   const expected = process.env.CRON_SECRET?.trim();
   if (!expected) {
+    console.warn("[notifications/cron] CRON_SECRET missing on server");
     return NextResponse.json(
       { error: "CRON_SECRET no está configurado en el servidor." },
       { status: 503 },
@@ -48,6 +49,7 @@ async function authorizeCron(req: Request): Promise<NextResponse | null> {
     (bearer && (await safeEqualSecret(bearer, expected)));
 
   if (!ok) {
+    console.warn("[notifications/cron] unauthorized cron request");
     return NextResponse.json({ error: "No autorizado." }, { status: 401 });
   }
 
@@ -103,7 +105,7 @@ async function runCronDispatch(force: boolean) {
     const zoned = getZonedNowParts(now, prefs.timezone);
     const matched = force
       ? { slotKey: `${zoned.dateKey} manual`, slotTime: "manual", isLastSlotOfDay: false }
-      : findMatchingReminderSlot(prefs, now, 25);
+      : findMatchingReminderSlot(prefs, now, 30);
 
     if (!matched) {
       skippedNoSlot += 1;
@@ -170,6 +172,19 @@ async function runCronDispatch(force: boolean) {
 
     const goneIds = results.filter((r) => !r.res.ok && r.res.gone).map((r) => r.sub.id);
     const okIds = results.filter((r) => r.res.ok).map((r) => r.sub.id);
+    const failedResults = results.filter((r) => !r.res.ok);
+
+    if (failedResults.length > 0) {
+      console.error(
+        "[notifications/cron] web-push delivery failures",
+        failedResults.map((r) => ({
+          subId: r.sub.id,
+          statusCode: !r.res.ok ? r.res.statusCode : undefined,
+          gone: !r.res.ok ? r.res.gone : false,
+          error: !r.res.ok ? r.res.error : "",
+        })),
+      );
+    }
 
     if (goneIds.length > 0) {
       await admin.from("push_subscriptions").delete().in("id", goneIds);
@@ -195,15 +210,19 @@ async function runCronDispatch(force: boolean) {
     }
   }
 
-  return NextResponse.json({
+  const summary = {
     ok: true,
     checkedAt: now.toISOString(),
+    force,
     usersChecked,
     notificationsSent,
     subscriptionsRemoved,
     skippedNoSlot,
     skippedNoDue,
-  });
+  };
+  console.log("[notifications/cron] dispatch summary", summary);
+
+  return NextResponse.json(summary);
 }
 
 export async function GET(req: Request) {

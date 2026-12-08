@@ -41,20 +41,53 @@ type UserStepContent = Array<
 export function parseVertexCredentials(): Record<string, unknown> | null {
   const raw = process.env.GOOGLE_CLOUD_CREDENTIALS_JSON?.trim();
   if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
+
+  const candidates = [raw];
+  if (!raw.startsWith("{")) {
+    try {
+      candidates.push(Buffer.from(raw, "base64").toString("utf8").trim());
+    } catch {
+      // ignore invalid base64
     }
-    return null;
-  } catch {
-    return null;
   }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const creds = { ...(parsed as Record<string, unknown>) };
+        if (typeof creds.private_key === "string") {
+          creds.private_key = creds.private_key.replace(/\\n/g, "\n");
+        }
+        return creds;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+
+  return null;
+}
+
+export function getVertexApiKey(): string {
+  return (process.env.VERTEX_API_KEY || process.env.GOOGLE_CLOUD_API_KEY || "").trim();
+}
+
+export function getVertexProject(credentials?: Record<string, unknown> | null): string {
+  const envProject = process.env.GOOGLE_CLOUD_PROJECT?.trim();
+  if (envProject) return envProject;
+  const creds = credentials === undefined ? parseVertexCredentials() : credentials;
+  if (creds && typeof creds.project_id === "string") {
+    return creds.project_id.trim();
+  }
+  return "";
 }
 
 export function isVertexConfigured(): boolean {
-  const project = process.env.GOOGLE_CLOUD_PROJECT?.trim();
-  return Boolean(project && parseVertexCredentials());
+  const credentials = parseVertexCredentials();
+  const project = getVertexProject(credentials);
+  if (credentials && project) return true;
+  return getVertexApiKey().length > 0;
 }
 
 export function isGeminiAIStudioConfigured(): boolean {
@@ -122,20 +155,27 @@ export class GeminiProvider implements AIProvider {
 
   private createClient(): GoogleGenAI {
     if (this.mode === "vertex") {
-      const project = process.env.GOOGLE_CLOUD_PROJECT?.trim();
-      const location = (process.env.GOOGLE_CLOUD_LOCATION || "global").trim();
       const credentials = parseVertexCredentials();
-      if (!project || !credentials) {
-        throw new Error(
-          "Google Cloud Vertex AI no está configurado correctamente (revisa GOOGLE_CLOUD_PROJECT y GOOGLE_CLOUD_CREDENTIALS_JSON).",
-        );
+      const project = getVertexProject(credentials);
+      const location = (process.env.GOOGLE_CLOUD_LOCATION || "global").trim();
+      if (credentials && project) {
+        return new GoogleGenAI({
+          vertexai: true,
+          project,
+          location,
+          googleAuthOptions: { credentials },
+        });
       }
-      return new GoogleGenAI({
-        vertexai: true,
-        project,
-        location,
-        googleAuthOptions: { credentials },
-      });
+      const vertexApiKey = getVertexApiKey();
+      if (vertexApiKey) {
+        return new GoogleGenAI({
+          vertexai: true,
+          apiKey: vertexApiKey,
+        });
+      }
+      throw new Error(
+        "Google Cloud Vertex AI no está configurado correctamente (revisa GOOGLE_CLOUD_CREDENTIALS_JSON o VERTEX_API_KEY).",
+      );
     }
     return new GoogleGenAI({ apiKey: this.apiKey });
   }

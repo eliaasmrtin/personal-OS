@@ -74,7 +74,10 @@ export function FlashcardRemindersModal({
   onStatusChange,
 }: FlashcardRemindersModalProps) {
   const [device, setDevice] = useState<DetectedDeviceInfo>(() => detectDeviceInfo());
-  const [permission, setPermission] = useState<NotificationPermission>("default");
+  const [permission, setPermission] = useState<NotificationPermission>(() =>
+    typeof window !== "undefined" && "Notification" in window ? Notification.permission : "default",
+  );
+  const [hasSyncedState, setHasSyncedState] = useState(false);
   const [vapidConfigured, setVapidConfigured] = useState(false);
   const [vapidPublicKey, setVapidPublicKey] = useState<string | null>(null);
   const [currentEndpoint, setCurrentEndpoint] = useState<string | null>(null);
@@ -140,7 +143,46 @@ export function FlashcardRemindersModal({
 
         if (subsRes.ok) {
           const data = (await subsRes.json()) as { subscriptions?: PushSubscriptionSummary[] };
-          setSubscriptions(Array.isArray(data.subscriptions) ? data.subscriptions : []);
+          let syncedSubs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+          const hasCurrentPermission =
+            typeof window !== "undefined" &&
+            "Notification" in window &&
+            Notification.permission === "granted";
+
+          if (
+            currentSub &&
+            hasCurrentPermission &&
+            !syncedSubs.some((item) => item.endpoint === currentSub.endpoint)
+          ) {
+            const syncRes = await fetch("/api/notifications/subscriptions", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                subscription: currentSub.toJSON(),
+                deviceLabel: info.label,
+                platform: info.platform,
+              }),
+            }).catch(() => null);
+
+            if (syncRes?.ok) {
+              const syncData = (await syncRes.json().catch(() => ({}))) as {
+                subscription?: PushSubscriptionSummary;
+              };
+              if (syncData.subscription) {
+                syncedSubs = [
+                  syncData.subscription,
+                  ...syncedSubs.filter(
+                    (item) => item.endpoint !== syncData.subscription!.endpoint,
+                  ),
+                ];
+              }
+            }
+          }
+
+          setSubscriptions(syncedSubs);
         }
       } else {
         setPrefs(localPrefs);
@@ -152,6 +194,7 @@ export function FlashcardRemindersModal({
       );
     } finally {
       setLoading(false);
+      setHasSyncedState(true);
     }
   }, []);
 
@@ -169,10 +212,18 @@ export function FlashcardRemindersModal({
   }, [open, refreshState]);
 
   useEffect(() => {
+    if (!hasSyncedState) return;
     const isDeviceActive =
       permission === "granted" && (Boolean(currentEndpoint) || !vapidConfigured);
     onStatusChange?.(prefs.enabled && isDeviceActive);
-  }, [permission, currentEndpoint, vapidConfigured, prefs.enabled, onStatusChange]);
+  }, [
+    hasSyncedState,
+    permission,
+    currentEndpoint,
+    vapidConfigured,
+    prefs.enabled,
+    onStatusChange,
+  ]);
 
   async function handleEnableDevice() {
     setSubscribing(true);
@@ -187,6 +238,7 @@ export function FlashcardRemindersModal({
         const subJson = sub.toJSON();
         setCurrentEndpoint(sub.endpoint);
         setPermission("granted");
+        setHasSyncedState(true);
 
         if (token) {
           const res = await fetch("/api/notifications/subscriptions", {
@@ -225,6 +277,7 @@ export function FlashcardRemindersModal({
         }
         const res = await Notification.requestPermission();
         setPermission(res);
+        setHasSyncedState(true);
         if (res !== "granted") {
           throw new Error("Permiso de notificaciones denegado.");
         }
@@ -246,6 +299,7 @@ export function FlashcardRemindersModal({
       const removedEndpoint = await unsubscribeDeviceFromPush();
       const targetEndpoint = removedEndpoint ?? currentEndpoint;
       setCurrentEndpoint(null);
+      setHasSyncedState(true);
 
       const token = await getSupabaseAccessToken();
       if (token && targetEndpoint) {
@@ -377,7 +431,7 @@ export function FlashcardRemindersModal({
       ...prefs,
       reminderTimes: [...prefs.reminderTimes, newTime].sort(),
     };
-    setPrefs(next);
+    void persistPreferences(next);
   }
 
   function handleRemoveTime(time: string) {
@@ -385,30 +439,29 @@ export function FlashcardRemindersModal({
       setErrorMsg("Deja al menos una hora de recordatorio.");
       return;
     }
-    setPrefs((prev) => ({
-      ...prev,
-      reminderTimes: prev.reminderTimes.filter((t) => t !== time),
-    }));
+    const next = {
+      ...prefs,
+      reminderTimes: prefs.reminderTimes.filter((t) => t !== time),
+    };
+    void persistPreferences(next);
   }
 
   function toggleDay(day: number) {
-    setPrefs((prev) => {
-      const exists = prev.daysOfWeek.includes(day);
-      const nextDays = exists
-        ? prev.daysOfWeek.filter((d) => d !== day)
-        : [...prev.daysOfWeek, day].sort((a, b) => a - b);
-      return { ...prev, daysOfWeek: nextDays };
-    });
+    const exists = prefs.daysOfWeek.includes(day);
+    const nextDays = exists
+      ? prefs.daysOfWeek.filter((d) => d !== day)
+      : [...prefs.daysOfWeek, day].sort((a, b) => a - b);
+    void persistPreferences({ ...prefs, daysOfWeek: nextDays });
   }
 
   function detectBrowserTimezone() {
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (tz && isValidTimeZone(tz)) {
-        setPrefs((prev) => ({ ...prev, timezone: tz }));
+        void persistPreferences({ ...prefs, timezone: tz });
       }
     } catch {
-      setPrefs((prev) => ({ ...prev, timezone: DEFAULT_NOTIFICATION_PREFERENCES.timezone }));
+      void persistPreferences({ ...prefs, timezone: DEFAULT_NOTIFICATION_PREFERENCES.timezone });
     }
   }
 
@@ -595,7 +648,9 @@ export function FlashcardRemindersModal({
               type="button"
               role="switch"
               aria-checked={prefs.enabled}
-              onClick={() => setPrefs((prev) => ({ ...prev, enabled: !prev.enabled }))}
+              onClick={() => {
+                void persistPreferences({ ...prefs, enabled: !prefs.enabled });
+              }}
               className={cn(
                 "relative inline-flex h-6 w-11 shrink-0 rounded-full border transition-colors",
                 prefs.enabled
@@ -694,9 +749,9 @@ export function FlashcardRemindersModal({
               <input
                 type="checkbox"
                 checked={prefs.onlyWhenDue}
-                onChange={(e) =>
-                  setPrefs((prev) => ({ ...prev, onlyWhenDue: e.target.checked }))
-                }
+                onChange={(e) => {
+                  void persistPreferences({ ...prefs, onlyWhenDue: e.target.checked });
+                }}
                 className="mt-1 h-4 w-4 accent-[#0A84FF] rounded"
               />
             </label>
@@ -713,9 +768,9 @@ export function FlashcardRemindersModal({
               <input
                 type="checkbox"
                 checked={prefs.streakProtection}
-                onChange={(e) =>
-                  setPrefs((prev) => ({ ...prev, streakProtection: e.target.checked }))
-                }
+                onChange={(e) => {
+                  void persistPreferences({ ...prefs, streakProtection: e.target.checked });
+                }}
                 className="mt-1 h-4 w-4 accent-[#0A84FF] rounded"
               />
             </label>

@@ -1,4 +1,4 @@
-const CACHE_NAME = "personal-os-v5";
+const CACHE_NAME = "personal-os-v6";
 const PRECACHE_URLS = [
   "/manifest.json",
   "/icons/icon-192.png",
@@ -140,5 +140,18 @@ self.addEventListener("notificationclick", (event) => {
       }
       return undefined;
     })
+  );
+});
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+  const appServerKey = event.oldSubscription?.options?.applicationServerKey;
+  if (!appServerKey) return;
+  event.waitUntil(
+    self.registration.pushManager
+      .subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: appServerKey,
+      })
+      .catch(() => undefined)
   );
 });

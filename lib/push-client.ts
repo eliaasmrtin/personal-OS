@@ -108,12 +108,41 @@ export async function getCurrentPushSubscription(): Promise<PushSubscription | n
     return null;
   }
   try {
-    const existing = await navigator.serviceWorker.getRegistration("/");
-    if (!existing) return null;
-    return await existing.pushManager.getSubscription();
+    let reg =
+      (await navigator.serviceWorker.getRegistration()) ??
+      (await navigator.serviceWorker.getRegistration("/"));
+
+    if ((!reg || !reg.active) && "Notification" in window && Notification.permission === "granted") {
+      await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      const readyReg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<null>((resolve) => {
+          window.setTimeout(() => resolve(null), 4000);
+        }),
+      ]);
+      if (readyReg) {
+        reg = readyReg;
+      }
+    }
+
+    if (!reg) return null;
+    return await reg.pushManager.getSubscription();
   } catch {
     return null;
   }
+}
+
+function applicationServerKeysMatch(
+  existingKey: ArrayBuffer | null | undefined,
+  expectedKey: Uint8Array,
+): boolean {
+  if (!existingKey) return true;
+  const existingBytes = new Uint8Array(existingKey);
+  if (existingBytes.length !== expectedKey.length) return false;
+  for (let i = 0; i < expectedKey.length; i += 1) {
+    if (existingBytes[i] !== expectedKey[i]) return false;
+  }
+  return true;
 }
 
 export async function subscribeDeviceToPush(publicKey: string): Promise<PushSubscription> {
@@ -133,15 +162,19 @@ export async function subscribeDeviceToPush(publicKey: string): Promise<PushSubs
     );
   }
 
+  const applicationServerKey = urlBase64ToUint8Array(publicKey);
   const registration = await ensureServiceWorker();
   const existing = await registration.pushManager.getSubscription();
   if (existing) {
-    return existing;
+    if (applicationServerKeysMatch(existing.options?.applicationServerKey, applicationServerKey)) {
+      return existing;
+    }
+    await existing.unsubscribe().catch(() => false);
   }
 
   return registration.pushManager.subscribe({
     userVisibleOnly: true,
-    applicationServerKey: urlBase64ToUint8Array(publicKey),
+    applicationServerKey,
   });
 }
 

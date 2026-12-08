@@ -49,7 +49,12 @@ import { FlashcardContent } from "./FlashcardContent";
 import { FlashcardModal } from "./FlashcardModal";
 import { FlashcardRemindersModal } from "./FlashcardRemindersModal";
 import { ImageOcclusionModal } from "./ImageOcclusionModal";
-import { getCurrentPushSubscription, loadLocalNotificationPreferences } from "@/lib/push-client";
+import {
+  detectDeviceInfo,
+  getCurrentPushSubscription,
+  loadLocalNotificationPreferences,
+  REMINDER_PREFS_EVENT,
+} from "@/lib/push-client";
 import { ImageOcclusionView } from "./ImageOcclusionView";
 import { ReviewSession } from "./ReviewSession";
 import { SubjectIcon } from "./subject-catalog";
@@ -138,13 +143,31 @@ export function FlashcardsWorkspace({
         return;
       }
       const sub = await getCurrentPushSubscription();
+      const info = detectDeviceInfo();
       if (!cancelled) {
-        setRemindersActive(Boolean(sub) || Notification.permission === "granted");
+        setRemindersActive(info.supportsPush ? Boolean(sub) : Notification.permission === "granted");
       }
     }
     void checkRemindersState();
+
+    const onRefresh = () => {
+      if (document.visibilityState === "visible") {
+        void checkRemindersState();
+      }
+    };
+    const onPrefsChange = () => {
+      void checkRemindersState();
+    };
+
+    window.addEventListener("focus", onRefresh);
+    document.addEventListener("visibilitychange", onRefresh);
+    window.addEventListener(REMINDER_PREFS_EVENT, onPrefsChange);
+
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", onRefresh);
+      document.removeEventListener("visibilitychange", onRefresh);
+      window.removeEventListener(REMINDER_PREFS_EVENT, onPrefsChange);
     };
   }, []);
 
