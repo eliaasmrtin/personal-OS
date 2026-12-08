@@ -1,4 +1,4 @@
-const CACHE_NAME = "personal-os-v9";
+const CACHE_NAME = "personal-os-v10";
 const PRECACHE_URLS = [
   "/manifest.json",
   "/offline.html",
