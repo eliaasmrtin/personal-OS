@@ -271,14 +271,18 @@ export interface AIMessageInput {
 
 export interface GlobalChatContextToggles {
   includeNotes: boolean;
+  includeFlashcards: boolean;
   includeExams: boolean;
+  includeBriefing: boolean;
   includePortfolio: boolean;
+  includeAgenda: boolean;
 }
 
 export interface GlobalAIRequestBody {
   messages: { role: ChatRole; content: string }[];
   attachments?: AIIncomingAttachment[];
   contextSummary?: string;
+  timeZone?: string;
   reasoning?: AIReasoningMode;
   modelId?: string;
   thinkingLevel?: AIThinkingLevel;
@@ -574,6 +578,48 @@ export type ClientAIAction =
         title?: string;
         mode: "replace" | "append";
         content: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.update_note";
+      payload: {
+        noteIdOrTitle: string;
+        title?: string;
+        mode: "replace" | "append";
+        content: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.create_flashcard";
+      payload: {
+        subjectIdOrName?: string;
+        front: string;
+        back: string;
+        parentContext?: string;
+        tags?: string[];
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.create_exam";
+      payload: {
+        title: string;
+        examDate: string;
+        examTime?: string;
+        modality?: ExamModality;
+        subjectNames?: string[];
+        notes?: string;
       };
     }
   | {

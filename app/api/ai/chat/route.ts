@@ -7,7 +7,8 @@ import {
   toNDJSONStream,
   type AIMessage,
 } from "@/lib/ai";
-import { getZonedDateKey } from "@/lib/utils";
+import { DEFAULT_APP_TIMEZONE, getZonedDateKey, isValidIanaTimeZone } from "@/lib/utils";
+import { GLOBAL_APP_DATA_TOOLS, tryHandleGlobalAppDataTool } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import {
@@ -25,7 +26,7 @@ import type { GlobalAIRequestBody } from "@/lib/types";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_CONTEXT_CHARS = 40_000;
+const MAX_CONTEXT_CHARS = 64_000;
 
 export async function POST(req: Request) {
   let provider;
@@ -85,9 +86,13 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: msg }, { status });
   }
 
+  const timeZone = isValidIanaTimeZone(body.timeZone) ? body.timeZone.trim() : DEFAULT_APP_TIMEZONE;
+  const now = new Date();
+  const weekday = new Intl.DateTimeFormat("es-ES", { weekday: "long", timeZone }).format(now);
+
   const contextBlocks: string[] = [
     GLOBAL_CHAT_SYSTEM_PROMPT,
-    `Fecha actual: ${getZonedDateKey()}`,
+    `Fecha actual: ${getZonedDateKey(now, timeZone)} (${weekday}) · Zona horaria: ${timeZone}`,
   ];
 
   if (typeof body.contextSummary === "string" && body.contextSummary.trim()) {
@@ -110,6 +115,7 @@ export async function POST(req: Request) {
   }
 
   const tools = [
+    ...GLOBAL_APP_DATA_TOOLS,
     ...WEB_TOOL_DEFINITIONS,
     ...MEDIA_TOOL_DEFINITIONS,
     MARKET_LOOKUP_TOOL_DEFINITION,
@@ -146,6 +152,8 @@ export async function POST(req: Request) {
         if (webRes) return webRes;
         const mediaRes = await tryHandleMediaTool(call.name, call.arguments);
         if (mediaRes) return mediaRes;
+        const appRes = tryHandleGlobalAppDataTool(call.name, call.arguments, timeZone);
+        if (appRes) return appRes;
         return { result: { error: `Herramienta desconocida: ${call.name}` } };
       },
       signal: req.signal,

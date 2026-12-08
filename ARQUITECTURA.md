@@ -53,7 +53,9 @@ lib/
 ├── fsrs.ts                 # Motor FSRS-5
 ├── ai.ts                   # Selección de proveedor, cuotas distribuidas, prompts base
 ├── ai-providers/           # gemini.ts y openai-compatible.ts
-├── ai-action-tools.ts      # Tool calling sobre Estudio, Agenda, Economía y Briefing
+├── ai-action-tools.ts      # Tool calling transversal (Estudio, Flashcards, Exámenes, Economía y Agenda)
+├── global-ai-actions.ts    # Ejecutor cliente de acciones multi-dominio desde /chat
+├── global-context-builder.ts # Contexto agregado de toda la app para Copiloto Global
 ├── url-security.ts         # Guardas SSRF (isBlockedIp, isBlockedHostname, validatePublicUrl)
 ├── access-gate.ts          # Tokens HMAC-SHA256, comparación tiempo constante, sanitizeNextPath
 ├── notification-schedule.ts# Ventanas horarias en zona IANA y payloads Web Push
@@ -67,7 +69,7 @@ supabase/
 
 ## 3. Modelo de Datos en Supabase (`supabase/schema.sql`)
 
-- **Estudio y Flashcards**: `subjects`, `study_folders` (jerarquía autorreferenciada con `parent_id`), `notes` (`kind`: `markdown` | `word`, `html_content`), `pdf_documents` + Storage privado `study-pdfs`, `pdf_annotations` (`pages` JSONB + `updated_at`), `flashcards` (estado FSRS-5 e imágenes de oclusión), `flashcard_reviews`, `study_stats`, `exams`.
+- **Estudio y Flashcards**: `subjects`, `study_folders` (jerarquía autorreferenciada con `parent_id`), `notes`, `pdf_documents` + Storage privado `study-pdfs`, `pdf_annotations` (`pages` JSONB + `updated_at`), `flashcards` (estado FSRS-5 e imágenes de oclusión), `flashcard_reviews`, `study_stats`, `exams`.
 - **Economía**: `accounts`, `portfolio_positions`, `transactions`.
 - **Briefing y Notificaciones**: `daily_briefings`, `briefing_preferences`, `push_subscriptions`, `notification_preferences`.
 - **IA y Preferencias**: `ai_memories`, `ai_conversations`, `ai_messages` + Storage privado `ai-attachments`, `user_settings` (`dca_plan`, `flashcard_priorities`, `study_rhythm`), y `ai_usage_daily` + función `public.increment_ai_usage_daily(p_date, p_max)` (`service_role`).

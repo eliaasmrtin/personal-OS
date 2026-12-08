@@ -325,6 +325,7 @@ export function mapRecordsToChatMessages(records: AIMessageRecord[]): ChatMessag
 interface UsePersistentChatOptions {
   module: AIConversationModule;
   contextId?: string | null;
+  includeAllModules?: boolean;
   repo?: Repository | null;
   shouldRestore?: () => boolean;
   onRestoreMessages?: (messages: ChatMessage[]) => void;
@@ -333,6 +334,7 @@ interface UsePersistentChatOptions {
 export function usePersistentChat({
   module,
   contextId = null,
+  includeAllModules = false,
   repo: propRepo,
   shouldRestore,
   onRestoreMessages,
@@ -399,14 +401,16 @@ export function usePersistentChat({
   }, []);
 
   const refreshConversations = useCallback(async () => {
+    const queryModule = includeAllModules ? undefined : module;
+    const limit = includeAllModules ? 80 : 40;
     try {
       const r = await ensureRepo();
-      const list = await r.listConversations(module, 40);
+      const list = await r.listConversations(queryModule, limit);
       setConversations(list);
     } catch (err) {
       try {
         const local = fallbackToLocalRepo(err);
-        const list = await local.listConversations(module, 40);
+        const list = await local.listConversations(queryModule, limit);
         setConversations(list);
       } catch {
         // ignore
@@ -414,7 +418,7 @@ export function usePersistentChat({
     } finally {
       setLoadingHistory(false);
     }
-  }, [ensureRepo, fallbackToLocalRepo, module]);
+  }, [ensureRepo, fallbackToLocalRepo, includeAllModules, module]);
 
   useEffect(() => {
     let active = true;
@@ -449,11 +453,13 @@ export function usePersistentChat({
     }
 
     async function init() {
+      const queryModule = includeAllModules ? undefined : module;
+      const limit = includeAllModules ? 80 : 40;
       try {
         const r = await ensureRepo();
         if (!active) return;
         setResolvedRepo(r);
-        const list = await r.listConversations(module, 40);
+        const list = await r.listConversations(queryModule, limit);
         if (active) {
           setConversations(list);
           await tryRestoreLastChat(r, list);
@@ -461,7 +467,7 @@ export function usePersistentChat({
       } catch (err) {
         try {
           const local = fallbackToLocalRepo(err);
-          const list = await local.listConversations(module, 40);
+          const list = await local.listConversations(queryModule, limit);
           if (active) {
             setConversations(list);
             await tryRestoreLastChat(local, list);
@@ -483,14 +489,17 @@ export function usePersistentChat({
         if (!active) return;
         repoRef.current = nextRepo;
         setResolvedRepo(nextRepo);
-        const list = await nextRepo.listConversations(module, 40).catch(() => [] as AIConversation[]);
+        const queryModule = includeAllModules ? undefined : module;
+        const list = await nextRepo
+          .listConversations(queryModule, includeAllModules ? 80 : 40)
+          .catch(() => [] as AIConversation[]);
         if (active) setConversations(list);
       })();
     });
 
     const onUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent<{ module?: AIConversationModule }>).detail;
-      if (!detail?.module || detail.module === module) {
+      if (includeAllModules || !detail?.module || detail.module === module) {
         void refreshConversations();
       }
     };
@@ -500,7 +509,15 @@ export function usePersistentChat({
       authSub?.data.subscription.unsubscribe();
       window.removeEventListener(AI_CONVERSATIONS_UPDATED_EVENT, onUpdated);
     };
-  }, [ensureRepo, fallbackToLocalRepo, module, propRepo, refreshConversations, setActiveConvIdSynced]);
+  }, [
+    ensureRepo,
+    fallbackToLocalRepo,
+    includeAllModules,
+    module,
+    propRepo,
+    refreshConversations,
+    setActiveConvIdSynced,
+  ]);
 
   const activeConversation =
     conversations.find((c) => c.id === activeConversationId) ?? null;

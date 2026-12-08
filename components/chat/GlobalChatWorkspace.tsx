@@ -1,15 +1,19 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertCircle,
   BookOpen,
   Brain,
+  Calendar,
   CalendarClock,
   Check,
   Copy,
+  Layers,
   Menu,
   MessageSquare,
+  Newspaper,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -29,15 +33,23 @@ import { prepareAttachmentsForSend, type DraftAttachment } from "@/lib/ai-attach
 import { consumeAIStream, getAIRequestContext, saveAIMemory } from "@/lib/ai-client";
 import { parseMemoryTags } from "@/lib/ai-memory";
 import { useAIPreferences } from "@/lib/ai-preferences";
+import { executeGlobalClientAction } from "@/lib/global-ai-actions";
 import { GLOBAL_CHAT_STARTERS } from "@/lib/global-chat-prompts";
+import {
+  buildFullAppContextSummary,
+  countAllEnabledContextToggles,
+} from "@/lib/global-context-builder";
 import type { Repository } from "@/lib/storage";
 import type {
   AIConversation,
+  AIConversationModule,
   AIIncomingAttachment,
   AIMediaItem,
   AISource,
+  ChatActionItem,
   ChatAttachmentMeta,
   ChatMessage,
+  ClientAIAction,
   GlobalAIRequestBody,
   GlobalChatContextToggles,
 } from "@/lib/types";
@@ -45,16 +57,19 @@ import {
   useChatDraftPersistence,
   usePersistentChat,
 } from "@/lib/use-persistent-chat";
-import { cn, formatRelative, getLocalDateKey, uid } from "@/lib/utils";
+import { cn, DEFAULT_APP_TIMEZONE, formatRelative, uid } from "@/lib/utils";
 
-const CONTEXT_TOGGLES_KEY = "pos:global-chat-context";
+const CONTEXT_TOGGLES_KEY = "pos:global-chat-context-v2";
 const CONTEXT_TOGGLES_EVENT = "pos:global-chat-context-change";
 export const GLOBAL_CHAT_QUERY_EVENT = "pos:global-chat-query";
 
 const DEFAULT_TOGGLES: GlobalChatContextToggles = {
-  includeNotes: false,
-  includeExams: false,
-  includePortfolio: false,
+  includeNotes: true,
+  includeFlashcards: true,
+  includeExams: true,
+  includeBriefing: true,
+  includePortfolio: true,
+  includeAgenda: true,
 };
 
 let cachedTogglesRaw: string | null = null;
@@ -77,9 +92,12 @@ function getTogglesSnapshot(): GlobalChatContextToggles {
     const parsed = JSON.parse(raw) as Partial<GlobalChatContextToggles>;
     cachedTogglesRaw = raw;
     cachedTogglesSnapshot = {
-      includeNotes: Boolean(parsed.includeNotes),
-      includeExams: Boolean(parsed.includeExams),
-      includePortfolio: Boolean(parsed.includePortfolio),
+      includeNotes: parsed.includeNotes ?? true,
+      includeFlashcards: parsed.includeFlashcards ?? true,
+      includeExams: parsed.includeExams ?? true,
+      includeBriefing: parsed.includeBriefing ?? true,
+      includePortfolio: parsed.includePortfolio ?? true,
+      includeAgenda: parsed.includeAgenda ?? true,
     };
     return cachedTogglesSnapshot;
   } catch {
@@ -87,86 +105,46 @@ function getTogglesSnapshot(): GlobalChatContextToggles {
   }
 }
 
-async function buildPersonalContextSummary(
-  repo: Repository,
-  toggles: GlobalChatContextToggles,
-): Promise<string | undefined> {
-  if (!toggles.includeNotes && !toggles.includeExams && !toggles.includePortfolio) {
-    return undefined;
-  }
+const MODULE_META: Record<
+  AIConversationModule,
+  { label: string; shortLabel: string; badgeClass: string }
+> = {
+  global: {
+    label: "Global",
+    shortLabel: "Global",
+    badgeClass: "bg-accent/15 text-accent border-accent/30",
+  },
+  estudio: {
+    label: "Estudio",
+    shortLabel: "Estudio",
+    badgeClass: "bg-sys-indigo/15 text-sys-indigo border-sys-indigo/30",
+  },
+  briefing: {
+    label: "Briefing",
+    shortLabel: "Briefing",
+    badgeClass: "bg-sys-orange/15 text-sys-orange border-sys-orange/30",
+  },
+  economia: {
+    label: "Economía",
+    shortLabel: "Economía",
+    badgeClass: "bg-sys-green/15 text-sys-green border-sys-green/30",
+  },
+  agenda: {
+    label: "Agenda",
+    shortLabel: "Agenda",
+    badgeClass: "bg-sys-teal/15 text-sys-teal border-sys-teal/30",
+  },
+};
 
-  const sections: string[] = [];
+const QUICK_MODULE_LINKS = [
+  { href: "/estudio", label: "Estudio", Icon: BookOpen },
+  { href: "/flashcards", label: "Flashcards", Icon: Layers },
+  { href: "/briefing", label: "Briefing", Icon: Newspaper },
+  { href: "/economia", label: "Economía", Icon: Wallet },
+  { href: "/agenda", label: "Agenda", Icon: Calendar },
+] as const;
 
-  if (toggles.includeNotes) {
-    try {
-      const [subjects, notes] = await Promise.all([repo.listSubjects(), repo.listAllNotes()]);
-      const subjectMap = new Map(subjects.map((s) => [s.id, s.name]));
-      const recentNotes = [...notes]
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .slice(0, 18);
-      const lines = recentNotes.map((n) => {
-        const subj = subjectMap.get(n.subjectId) || "Sin asignatura";
-        const snippet = n.content.replace(/\s+/g, " ").trim().slice(0, 600);
-        return `- [${subj}] ${n.title} (act. ${n.updatedAt.slice(0, 10)}): ${snippet || "(vacío)"}`;
-      });
-      sections.push(
-        `### Apuntes (${notes.length} totales, mostrando últimos ${recentNotes.length})\nAsignaturas: ${subjects.map((s) => s.name).join(", ") || "ninguna"}\n${lines.join("\n") || "Sin apuntes todavía."}`,
-      );
-    } catch {
-      // skip if error
-    }
-  }
-
-  if (toggles.includeExams) {
-    try {
-      const [exams, subjects] = await Promise.all([repo.listExams(), repo.listSubjects()]);
-      const subjectMap = new Map(subjects.map((s) => [s.id, s.name]));
-      const today = getLocalDateKey();
-      const upcoming = exams.filter((e) => e.examDate >= today).slice(0, 20);
-      const lines = upcoming.map((e) => {
-        const subjs = e.subjectIds.map((id) => subjectMap.get(id)).filter(Boolean).join(", ");
-        const daysLeft = Math.ceil(
-          (new Date(`${e.examDate}T00:00:00`).getTime() - new Date(`${today}T00:00:00`).getTime()) /
-            86_400_000,
-        );
-        return `- ${e.examDate}${e.examTime ? ` ${e.examTime}` : ""} (en ${daysLeft} días) · [${e.modality.toUpperCase()}] ${e.title}${subjs ? ` (${subjs})` : ""}${e.notes ? ` — ${e.notes.slice(0, 200)}` : ""}`;
-      });
-      sections.push(`### Próximos exámenes\n${lines.join("\n") || "No hay exámenes futuros registrados."}`);
-    } catch {
-      // skip
-    }
-  }
-
-  if (toggles.includePortfolio) {
-    try {
-      const [accounts, positions, txs] = await Promise.all([
-        repo.listAccounts(),
-        repo.listPositions(),
-        repo.listTransactions(),
-      ]);
-      const cashTotal = accounts.reduce((sum, a) => sum + a.balance, 0);
-      const accLines = accounts.map((a) => `- ${a.name} (${a.type}): ${a.balance.toFixed(2)} EUR`);
-      const posLines = positions.map(
-        (p) =>
-          `- ${p.ticker} (${p.name}) · ${p.shares} acc. @ ${p.avgBuyPriceEur.toFixed(2)} EUR [${p.category}]`,
-      );
-      const recentTx = [...txs]
-        .sort((a, b) => b.date.localeCompare(a.date))
-        .slice(0, 10)
-        .map(
-          (t) =>
-            `- ${t.date} · ${t.type === "income" ? "+" : "-"}${t.amount.toFixed(2)} EUR [${t.category}] ${t.note}`,
-        );
-      sections.push(
-        `### Economía y Portfolio\nLiquidez total en cuentas: ${cashTotal.toFixed(2)} EUR\nCuentas:\n${accLines.join("\n") || "Sin cuentas"}\nPosiciones en cartera:\n${posLines.join("\n") || "Sin posiciones"}\nÚltimos movimientos:\n${recentTx.join("\n") || "Sin movimientos"}`,
-      );
-    } catch {
-      // skip
-    }
-  }
-
-  return sections.length > 0 ? sections.join("\n\n") : undefined;
-}
+type ModuleFilter = "all" | AIConversationModule;
 
 export function GlobalChatWorkspace() {
   const {
@@ -205,6 +183,7 @@ export function GlobalChatWorkspace() {
     persistAssistantReply,
   } = usePersistentChat({
     module: "global",
+    includeAllModules: true,
     shouldRestore: () => !hasInitialUrlQuery(),
     onRestoreMessages: setMessages,
   });
@@ -214,6 +193,7 @@ export function GlobalChatWorkspace() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [historyFilter, setHistoryFilter] = useState("");
+  const [moduleFilter, setModuleFilter] = useState<ModuleFilter>("all");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const toggles = useSyncExternalStore(
@@ -224,6 +204,12 @@ export function GlobalChatWorkspace() {
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const activeRepoRef = useRef<Repository | null>(null);
+  const undoMapRef = useRef<Map<string, () => Promise<void>>>(new Map());
+
+  useEffect(() => {
+    if (repo) activeRepoRef.current = repo;
+  }, [repo]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -250,9 +236,7 @@ export function GlobalChatWorkspace() {
     };
   }, []);
 
-  function updateToggle(key: keyof GlobalChatContextToggles) {
-    const current = getTogglesSnapshot();
-    const next = { ...current, [key]: !current[key] };
+  function persistToggles(next: GlobalChatContextToggles) {
     try {
       window.localStorage.setItem(CONTEXT_TOGGLES_KEY, JSON.stringify(next));
       window.dispatchEvent(new Event(CONTEXT_TOGGLES_EVENT));
@@ -261,11 +245,134 @@ export function GlobalChatWorkspace() {
     }
   }
 
+  function updateToggle(key: keyof GlobalChatContextToggles) {
+    const current = getTogglesSnapshot();
+    persistToggles({ ...current, [key]: !current[key] });
+  }
+
+  function toggleAllContext() {
+    const current = getTogglesSnapshot();
+    const allEnabled = countAllEnabledContextToggles(current) === 6;
+    const nextValue = !allEnabled;
+    persistToggles({
+      includeNotes: nextValue,
+      includeFlashcards: nextValue,
+      includeExams: nextValue,
+      includeBriefing: nextValue,
+      includePortfolio: nextValue,
+      includeAgenda: nextValue,
+    });
+  }
+
   const filteredConversations = useMemo(() => {
     const q = historyFilter.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter((c) => c.title.toLowerCase().includes(q));
-  }, [conversations, historyFilter]);
+    return conversations.filter((c) => {
+      if (moduleFilter !== "all" && c.module !== moduleFilter) return false;
+      if (q && !c.title.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [conversations, historyFilter, moduleFilter]);
+
+  function patchActionItem(
+    msgId: string,
+    actionId: string,
+    updater: (item: ChatActionItem) => ChatActionItem,
+  ) {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              actions: (m.actions ?? []).map((item) =>
+                item.action.id === actionId ? updater(item) : item,
+              ),
+            }
+          : m,
+      ),
+    );
+  }
+
+  async function runAutoAction(msgId: string, action: ClientAIAction, activeRepo: Repository) {
+    const placeholder: ChatActionItem = { action, status: "applied", canUndo: false };
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId ? { ...m, actions: [...(m.actions ?? []), placeholder] } : m,
+      ),
+    );
+
+    try {
+      const res = await executeGlobalClientAction(activeRepo, action);
+      if (res.undo) undoMapRef.current.set(action.id, res.undo);
+      patchActionItem(msgId, action.id, (item) => ({
+        ...item,
+        status: "applied",
+        detail: res.detail ?? action.summary,
+        canUndo: Boolean(res.undo),
+      }));
+    } catch (err) {
+      patchActionItem(msgId, action.id, (item) => ({
+        ...item,
+        status: "failed",
+        detail: err instanceof Error ? err.message : "No se pudo aplicar el cambio.",
+        canUndo: false,
+      }));
+    }
+  }
+
+  async function handleConfirmAction(msgId: string, actionId: string) {
+    const msg = messages.find((m) => m.id === msgId);
+    const target = msg?.actions?.find((a) => a.action.id === actionId);
+    if (!target) return;
+    try {
+      const activeRepo = activeRepoRef.current ?? (await ensureRepo());
+      const res = await executeGlobalClientAction(activeRepo, target.action);
+      if (res.undo) undoMapRef.current.set(actionId, res.undo);
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "confirmed",
+        detail: res.detail ?? item.action.summary,
+        canUndo: Boolean(res.undo),
+      }));
+    } catch (err) {
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "failed",
+        detail: err instanceof Error ? err.message : "No se pudo ejecutar la acción.",
+        canUndo: false,
+      }));
+    }
+  }
+
+  function handleCancelAction(msgId: string, actionId: string) {
+    patchActionItem(msgId, actionId, (item) => ({
+      ...item,
+      status: "cancelled",
+      detail: "Acción cancelada",
+      canUndo: false,
+    }));
+  }
+
+  async function handleUndoAction(msgId: string, actionId: string) {
+    const undo = undoMapRef.current.get(actionId);
+    if (!undo) return;
+    try {
+      await undo();
+      undoMapRef.current.delete(actionId);
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "undone",
+        detail: "Cambio deshecho",
+        canUndo: false,
+      }));
+    } catch (err) {
+      patchActionItem(msgId, actionId, (item) => ({
+        ...item,
+        status: "failed",
+        detail: err instanceof Error ? err.message : "No se pudo deshacer el cambio.",
+        canUndo: false,
+      }));
+    }
+  }
 
   async function sendMessage(overrideText?: string) {
     const trimmed = (overrideText ?? input).trim();
@@ -282,6 +389,7 @@ export function GlobalChatWorkspace() {
 
     try {
       const activeRepo = await ensureRepo();
+      activeRepoRef.current = activeRepo;
 
       let incomingAttachments: AIIncomingAttachment[] = [];
       let persistedAttachments: ChatAttachmentMeta[] = [];
@@ -323,8 +431,13 @@ export function GlobalChatWorkspace() {
 
       const [{ headers, memories }, contextSummary] = await Promise.all([
         getAIRequestContext(),
-        buildPersonalContextSummary(activeRepo, toggles),
+        buildFullAppContextSummary(activeRepo, toggles),
       ]);
+
+      const timeZone =
+        typeof Intl !== "undefined"
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_APP_TIMEZONE
+          : DEFAULT_APP_TIMEZONE;
 
       const body: GlobalAIRequestBody = {
         messages: history.map((m) => ({
@@ -333,6 +446,7 @@ export function GlobalChatWorkspace() {
         })),
         attachments: incomingAttachments.length > 0 ? incomingAttachments : undefined,
         contextSummary,
+        timeZone,
         reasoning,
         modelId,
         thinkingLevel,
@@ -384,6 +498,24 @@ export function GlobalChatWorkspace() {
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, media: snapshot } : m)),
           );
+        },
+        onAction: (action: ClientAIAction) => {
+          if (action.mode === "auto") {
+            void runAutoAction(assistantId, action, activeRepo);
+          } else {
+            const pendingItem: ChatActionItem = {
+              action,
+              status: "pending",
+              canUndo: false,
+            };
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, actions: [...(m.actions ?? []), pendingItem] }
+                  : m,
+              ),
+            );
+          }
         },
         onError: (msg) => {
           streamErr = msg;
@@ -523,9 +655,39 @@ export function GlobalChatWorkspace() {
             type="text"
             value={historyFilter}
             onChange={(e) => setHistoryFilter(e.target.value)}
-            placeholder="Filtrar historial…"
+            placeholder="Filtrar todos los chats…"
             className="w-full rounded-lg bg-surface border border-white/[0.07] pl-8 pr-2.5 py-1 text-[12px] text-label placeholder:text-label-3 focus:outline-none focus:border-accent/50"
           />
+        </div>
+
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          {(
+            [
+              { id: "all", label: "Todos" },
+              { id: "global", label: "Global" },
+              { id: "estudio", label: "Estudio" },
+              { id: "briefing", label: "Briefing" },
+              { id: "economia", label: "Economía" },
+              { id: "agenda", label: "Agenda" },
+            ] as const
+          ).map((tab) => {
+            const active = moduleFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setModuleFilter(tab.id)}
+                className={cn(
+                  "rounded-md px-1.5 py-0.5 text-[10px] font-medium border transition-colors",
+                  active
+                    ? "bg-accent/15 border-accent/40 text-accent"
+                    : "bg-surface/70 border-white/[0.07] text-label-3 hover:text-label-2",
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -536,16 +698,17 @@ export function GlobalChatWorkspace() {
           <div className="py-10 px-3 text-center space-y-1">
             <MessageSquare className="w-5 h-5 text-label-3 mx-auto" />
             <p className="text-[12px] text-label-2">
-              {historyFilter ? "Sin coincidencias" : "Sin chats globales aún"}
+              {historyFilter || moduleFilter !== "all" ? "Sin coincidencias" : "Sin chats guardados aún"}
             </p>
             <p className="text-[11px] text-label-3">
-              Cada conversación se guarda automáticamente con su historial y adjuntos.
+              Aquí aparecen tus conversaciones de toda la app (Global, Estudio, Briefing, Economía y Agenda).
             </p>
           </div>
         ) : (
           filteredConversations.map((conv) => {
             const isActive = conv.id === activeConversationId;
             const isEditing = editingId === conv.id;
+            const modMeta = MODULE_META[conv.module] ?? MODULE_META.global;
 
             return (
               <div
@@ -605,8 +768,18 @@ export function GlobalChatWorkspace() {
                       >
                         {conv.title}
                       </div>
-                      <div className="text-[10.5px] text-label-3">
-                        {formatRelative(conv.updatedAt)}
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        <span
+                          className={cn(
+                            "rounded border px-1 py-0 text-[9.5px] font-medium leading-4",
+                            modMeta.badgeClass,
+                          )}
+                        >
+                          {modMeta.shortLabel}
+                        </span>
+                        <span className="text-[10.5px] text-label-3 truncate">
+                          {formatRelative(conv.updatedAt)}
+                        </span>
                       </div>
                     </button>
 
@@ -639,6 +812,26 @@ export function GlobalChatWorkspace() {
             );
           })
         )}
+      </div>
+
+      {/* Accesos directos a toda la app */}
+      <div className="shrink-0 p-2.5 border-t border-white/[0.06] bg-surface/40 space-y-1.5">
+        <div className="text-[10px] font-mono uppercase tracking-wider text-label-3 px-0.5">
+          Accesos de la app
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {QUICK_MODULE_LINKS.map(({ href, label, Icon }) => (
+            <Link
+              key={href}
+              href={href}
+              onClick={() => setMobileDrawerOpen(false)}
+              className="flex items-center gap-1 rounded-md bg-surface hover:bg-elevated border border-white/[0.07] px-2 py-1 text-[10.5px] text-label-2 hover:text-label transition-colors truncate"
+            >
+              <Icon className="w-3 h-3 shrink-0 text-label-3" />
+              <span className="truncate">{label}</span>
+            </Link>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -715,50 +908,50 @@ export function GlobalChatWorkspace() {
             </div>
           </div>
 
-          {/* Toggles de contexto opcional */}
+          {/* Toggles de contexto transversal (toda la app) */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[10.5px] font-mono uppercase tracking-wider text-label-3 mr-1">
-              Contexto:
-            </span>
             <button
               type="button"
-              onClick={() => updateToggle("includeNotes")}
+              onClick={toggleAllContext}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border transition-colors",
-                toggles.includeNotes
-                  ? "bg-accent/15 border-accent/40 text-accent"
-                  : "bg-surface border-white/[0.08] text-label-3 hover:text-label-2",
+                "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition-colors",
+                countAllEnabledContextToggles(toggles) === 6
+                  ? "bg-accent border-accent text-white"
+                  : "bg-surface border-white/[0.1] text-label-2 hover:text-label",
               )}
+              title="Activar o desactivar contexto completo de toda la app"
             >
-              <BookOpen className="w-3 h-3" />
-              <span>Apuntes</span>
+              <Sparkles className="w-3 h-3" />
+              <span>Toda la app</span>
             </button>
-            <button
-              type="button"
-              onClick={() => updateToggle("includeExams")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border transition-colors",
-                toggles.includeExams
-                  ? "bg-accent/15 border-accent/40 text-accent"
-                  : "bg-surface border-white/[0.08] text-label-3 hover:text-label-2",
-              )}
-            >
-              <CalendarClock className="w-3 h-3" />
-              <span>Exámenes</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => updateToggle("includePortfolio")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border transition-colors",
-                toggles.includePortfolio
-                  ? "bg-accent/15 border-accent/40 text-accent"
-                  : "bg-surface border-white/[0.08] text-label-3 hover:text-label-2",
-              )}
-            >
-              <Wallet className="w-3 h-3" />
-              <span>Portfolio</span>
-            </button>
+            {(
+              [
+                { key: "includeNotes", label: "Apuntes y PDFs", Icon: BookOpen },
+                { key: "includeFlashcards", label: "Flashcards", Icon: Layers },
+                { key: "includeExams", label: "Exámenes", Icon: CalendarClock },
+                { key: "includeBriefing", label: "Briefing", Icon: Newspaper },
+                { key: "includePortfolio", label: "Economía y DCA", Icon: Wallet },
+                { key: "includeAgenda", label: "Agenda y Gmail", Icon: Calendar },
+              ] as const
+            ).map(({ key, label, Icon }) => {
+              const active = toggles[key];
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => updateToggle(key)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors",
+                    active
+                      ? "bg-accent/15 border-accent/40 text-accent"
+                      : "bg-surface border-white/[0.08] text-label-3 hover:text-label-2",
+                  )}
+                >
+                  <Icon className="w-3 h-3" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
           </div>
         </header>
 
@@ -787,8 +980,9 @@ export function GlobalChatWorkspace() {
                     Copiloto Global de Personal OS
                   </h2>
                   <p className="text-[13px] text-label-2 max-w-md mx-auto leading-relaxed">
-                    Chat general con tu memoria persistente, tus modelos elegidos, subida de
-                    imágenes o PDFs y contexto opcional de apuntes, exámenes y portfolio.
+                    Acceso completo a toda tu app: Estudio y PDFs, Flashcards FSRS, Exámenes,
+                    Briefing, Economía/DCA, Google Calendar y Gmail, además de todo tu historial de
+                    chats.
                   </p>
                 </div>
 
@@ -862,10 +1056,14 @@ export function GlobalChatWorkspace() {
                         <AIMessageExtras
                           statusLabel={msg.statusLabel}
                           isStreaming={isLastAssistant}
+                          actions={msg.actions}
                           sources={msg.sources}
                           media={msg.media}
                           savedMemories={msg.savedMemories}
                           modelMeta={msg.modelMeta}
+                          onUndoAction={(actionId) => void handleUndoAction(msg.id, actionId)}
+                          onConfirmAction={(actionId) => void handleConfirmAction(msg.id, actionId)}
+                          onCancelAction={(actionId) => handleCancelAction(msg.id, actionId)}
                         />
 
                         {msg.content && !msg.error && !streaming && (

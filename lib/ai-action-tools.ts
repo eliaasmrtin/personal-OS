@@ -12,6 +12,7 @@ import type {
   AIPdfAnnotationUpdate,
   AssetCategory,
   ClientAIAction,
+  ExamModality,
   TransactionCategory,
   TransactionType,
 } from "./types";
@@ -24,8 +25,8 @@ function actionId(): string {
     : `act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function todayIsoDate(): string {
-  return getZonedDateKey();
+function todayIsoDate(timeZone?: string): string {
+  return getZonedDateKey(new Date(), timeZone);
 }
 
 // =============================================================================
@@ -509,6 +510,88 @@ export function tryHandleStudyDataTool(
           page,
           ids,
           clearPage,
+        },
+      };
+      break;
+    }
+    case "update_note": {
+      const target = str("noteIdOrTitle");
+      const mode = args.mode === "append" ? "append" : "replace";
+      const content = typeof args.content === "string" ? args.content : "";
+      if (!target || !content) {
+        return { result: { error: "Falta el título/ID del apunte (noteIdOrTitle) o el contenido." } };
+      }
+      clientAction = {
+        id: actionId(),
+        domain: "study",
+        mode: "auto",
+        summary:
+          mode === "append"
+            ? `Añadir contenido al apunte "${target}"`
+            : `Actualizar apunte "${target}"`,
+        kind: "study.update_note",
+        payload: {
+          noteIdOrTitle: target,
+          title: str("title") || undefined,
+          mode,
+          content,
+        },
+      };
+      break;
+    }
+    case "create_flashcard": {
+      const front = typeof args.front === "string" ? args.front.trim() : "";
+      const back = typeof args.back === "string" ? args.back.trim() : "";
+      if (!front || !back) {
+        return { result: { error: "Faltan anverso (front) y reverso (back) de la flashcard." } };
+      }
+      const tags = Array.isArray(args.tags)
+        ? args.tags
+            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+            .map((t) => t.trim())
+        : undefined;
+      clientAction = {
+        id: actionId(),
+        domain: "study",
+        mode: "auto",
+        summary: `Crear flashcard "${front.slice(0, 42)}${front.length > 42 ? "…" : ""}"`,
+        kind: "study.create_flashcard",
+        payload: {
+          subjectIdOrName: str("subjectIdOrName") || undefined,
+          front,
+          back,
+          parentContext: str("parentContext") || undefined,
+          tags,
+        },
+      };
+      break;
+    }
+    case "create_exam": {
+      const title = str("title");
+      const examDate = /^\d{4}-\d{2}-\d{2}$/.test(str("examDate")) ? str("examDate") : todayIsoDate();
+      if (!title) {
+        return { result: { error: "Falta el título del examen." } };
+      }
+      const modalityRaw = str("modality").toLowerCase();
+      const modality: ExamModality = modalityRaw === "pau" ? "pau" : "course";
+      const subjectNames = Array.isArray(args.subjectNames)
+        ? args.subjectNames
+            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+            .map((s) => s.trim())
+        : undefined;
+      clientAction = {
+        id: actionId(),
+        domain: "study",
+        mode: "auto",
+        summary: `Registrar examen "${title}" (${examDate})`,
+        kind: "study.create_exam",
+        payload: {
+          title,
+          examDate,
+          examTime: /^\d{2}:\d{2}$/.test(str("examTime")) ? str("examTime") : undefined,
+          modality,
+          subjectNames,
+          notes: typeof args.notes === "string" ? args.notes.trim() : undefined,
         },
       };
       break;
@@ -1080,4 +1163,104 @@ export function tryHandleWorkspaceDataTool(
               note: "Se mostró al usuario un botón de confirmación antes de eliminar.",
             },
   };
+}
+
+// =============================================================================
+// Conjunto transversal para el Copiloto Global (Estudio + Economía + Agenda)
+// =============================================================================
+
+const GLOBAL_EXTRA_STUDY_TOOLS: AIToolDefinition[] = [
+  {
+    name: "update_note",
+    description:
+      "Modifica o amplía cualquier apunte existente en Estudio buscando por su ID o título exacto.",
+    parameters: {
+      type: "object",
+      properties: {
+        noteIdOrTitle: { type: "string", description: "ID o título del apunte existente." },
+        title: { type: "string", description: "Nuevo título (opcional)." },
+        mode: {
+          type: "string",
+          enum: ["replace", "append"],
+          description: "'replace' reemplaza el contenido completo; 'append' lo añade al final.",
+        },
+        content: { type: "string", description: "Texto completo en Markdown + LaTeX." },
+      },
+      required: ["noteIdOrTitle", "mode", "content"],
+    },
+  },
+  {
+    name: "create_flashcard",
+    description: "Crea una nueva flashcard FSRS manualmente dentro de una asignatura.",
+    parameters: {
+      type: "object",
+      properties: {
+        subjectIdOrName: {
+          type: "string",
+          description: "Nombre o ID de la asignatura (si se omite usa la primera disponible).",
+        },
+        front: { type: "string", description: "Pregunta o anverso en Markdown + LaTeX." },
+        back: { type: "string", description: "Respuesta o reverso en Markdown + LaTeX." },
+        parentContext: { type: "string", description: "Tema o jerarquía padre (opcional)." },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Etiquetas opcionales.",
+        },
+      },
+      required: ["front", "back"],
+    },
+  },
+  {
+    name: "create_exam",
+    description: "Registra un nuevo examen o prueba PAU en el calendario de exámenes de Personal OS.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Título del examen." },
+        examDate: { type: "string", description: "Fecha en formato YYYY-MM-DD." },
+        examTime: { type: "string", description: "Hora HH:MM opcional." },
+        modality: {
+          type: "string",
+          enum: ["course", "pau"],
+          description: "'course' para asignatura normal o 'pau' para selectividad/EBAU.",
+        },
+        subjectNames: {
+          type: "array",
+          items: { type: "string" },
+          description: "Nombres o IDs de asignaturas asociadas.",
+        },
+        notes: { type: "string", description: "Temario o notas del examen (opcional)." },
+      },
+      required: ["title", "examDate"],
+    },
+  },
+];
+
+export const GLOBAL_APP_DATA_TOOLS: AIToolDefinition[] = [
+  ...STUDY_DATA_TOOLS.filter((t) => t.name !== "update_active_note" && !t.name.startsWith("pdf_")),
+  ...GLOBAL_EXTRA_STUDY_TOOLS,
+  ...FINANCE_DATA_TOOLS,
+  ...WORKSPACE_DATA_TOOLS,
+];
+
+export function tryHandleGlobalAppDataTool(
+  name: string,
+  args: Record<string, unknown>,
+  timeZone?: string,
+): AIToolHandlerResult | null {
+  const normalizedArgs =
+    timeZone && typeof args.date !== "string" && name === "create_calendar_event"
+      ? { ...args, date: todayIsoDate(timeZone) }
+      : timeZone && typeof args.date !== "string" && name === "create_transaction"
+        ? { ...args, date: todayIsoDate(timeZone) }
+        : timeZone && typeof args.examDate !== "string" && name === "create_exam"
+          ? { ...args, examDate: todayIsoDate(timeZone) }
+          : args;
+
+  return (
+    tryHandleStudyDataTool(name, normalizedArgs) ??
+    tryHandleFinanceDataTool(name, normalizedArgs) ??
+    tryHandleWorkspaceDataTool(name, normalizedArgs)
+  );
 }
