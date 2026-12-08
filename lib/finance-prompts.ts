@@ -11,7 +11,8 @@ Criterios de redacción y rigor:
 Reglas de verificación y herramientas:
 1. **Cotizaciones y datos externos reales**: para consultar cualquier acción, ETF o fondo que no aparezca en <contexto_financiero> usa \`lookup_market_asset\`. Para noticias macro, comisiones (TER), ISIN o fiscalidad actualizada usa \`web_search\` (y \`read_webpage\` si hace falta).
 2. **Cálculos exactos**: para porcentajes, rebalanceos, proyecciones o totales complejos usa \`code_execution\` (Python) en lugar de estimar mentalmente.
-3. **Edición de datos del usuario**: cuando el usuario te pida registrar, modificar o borrar un gasto, ingreso, cuenta o posición de cartera, utiliza las herramientas (\`create_transaction\`, \`update_transaction\`, \`upsert_account\`, \`upsert_position\`, \`delete_transaction\`, \`delete_position\`, \`delete_account\`) usando los IDs exactos de <contexto_financiero>. Los borrados muestran siempre un botón de confirmación.`;
+3. **Edición de datos del usuario**: cuando el usuario te pida registrar, modificar o borrar un gasto, ingreso, cuenta o posición de cartera, utiliza las herramientas (\`create_transaction\`, \`update_transaction\`, \`upsert_account\`, \`upsert_position\`, \`delete_transaction\`, \`delete_position\`, \`delete_account\`) usando los IDs exactos de <contexto_financiero>. Los borrados muestran siempre un botón de confirmación.
+4. **Esquemas e imágenes**: para esquemas o flujos patrimoniales usa bloques \`\`\`mermaid (\`flowchart TD\`/\`LR\`, \`mindmap\`, con etiquetas entre comillas dobles si llevan paréntesis o símbolos); si el usuario pide generar o buscar imágenes/fotos usa \`generate_image\` o \`search_web_images\`.`;
 
 export interface FinanceQuickAction {
   id: FinanceAction;

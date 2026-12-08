@@ -9,9 +9,10 @@ import type {
   ChatAttachmentMeta,
 } from "./types";
 import { blobToBase64, formatBytes, uid } from "./utils";
+import { parseWordOrTextFile } from "./word-documents";
 
 export const CHAT_FILE_ACCEPT =
-  "image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf,.txt,.md,.markdown,.csv";
+  "image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf,.docx,.doc,.rtf,.txt,.md,.markdown,.csv";
 
 const MAX_IMAGE_DIM = 2048;
 const IMAGE_COMPRESS_THRESHOLD = Math.floor(1.2 * 1024 * 1024);
@@ -63,6 +64,21 @@ export function detectAttachmentType(
   }
   if (type === "text/plain" || name.endsWith(".txt")) {
     return { kind: "text", mimeType: "text/plain" };
+  }
+  if (
+    type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    name.endsWith(".docx")
+  ) {
+    return {
+      kind: "text",
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    };
+  }
+  if (type === "application/msword" || name.endsWith(".doc")) {
+    return { kind: "text", mimeType: "application/msword" };
+  }
+  if (type === "application/rtf" || type === "text/rtf" || name.endsWith(".rtf")) {
+    return { kind: "text", mimeType: "application/rtf" };
   }
 
   return null;
@@ -179,7 +195,7 @@ export async function processDraftFile(rawFile: File): Promise<DraftAttachment> 
   const detected = detectAttachmentType(rawFile);
   if (!detected) {
     throw new Error(
-      `Tipo de archivo no compatible ("${rawFile.name}"). Usa imágenes (PNG, JPG, WebP) o documentos (PDF, TXT, MD, CSV).`,
+      `Tipo de archivo no compatible ("${rawFile.name}"). Usa imágenes (PNG, JPG, WebP) o documentos (PDF, Word .docx, RTF, TXT, MD, CSV).`,
     );
   }
   if (rawFile.size > MAX_CHAT_ATTACHMENT_BYTES) {
@@ -232,15 +248,25 @@ export async function prepareAttachmentsForSend(
       inlineBytesUsed + draft.size > MAX_INLINE_CUMULATIVE_BYTES;
 
     if (draft.kind === "text") {
-      const rawText = await draft.file.text();
+      const lowerName = draft.name.toLowerCase();
+      let rawText: string;
+      if (lowerName.endsWith(".docx") || lowerName.endsWith(".doc") || lowerName.endsWith(".rtf")) {
+        const parsedDoc = await parseWordOrTextFile(draft.file);
+        rawText = parsedDoc.markdown;
+      } else {
+        rawText = await draft.file.text();
+      }
       const textPreview = rawText.slice(0, 240).trim();
       const safeInlineText =
         rawText.length > MAX_TEXT_CHARS
           ? `${rawText.slice(0, MAX_TEXT_CHARS)}\n\n[... archivo truncado por longitud ...]`
           : rawText;
 
+      const isWordBinaryDoc =
+        lowerName.endsWith(".docx") || lowerName.endsWith(".doc") || lowerName.endsWith(".rtf");
+
       let storagePath: string | undefined;
-      if (needsStorageOffload && opts.repo.kind === "supabase") {
+      if (needsStorageOffload && opts.repo.kind === "supabase" && !isWordBinaryDoc) {
         const uploaded = await opts.repo.uploadChatAttachment(
           draft.file,
           draft.name,

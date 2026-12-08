@@ -33,12 +33,18 @@ import {
   useFlashcardPriorities,
 } from "@/lib/flashcard-priority";
 import { isCardDue } from "@/lib/fsrs";
-import { deletePdfAnnotations } from "@/lib/pdf-annotations";
+import {
+  deletePdfAnnotations,
+  loadPdfAnnotations,
+  mutatePdfAnnotationsPages,
+  savePdfAnnotations,
+} from "@/lib/pdf-annotations";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import { ensureSeed } from "@/lib/seed";
 import { getRepository, isSupabaseConfigured, type Repository } from "@/lib/storage";
 import { LocalRepository } from "@/lib/storage-local";
 import { getSupabase } from "@/lib/supabase-client";
+import { parseWordOrTextFile, setNoteEditorModePref } from "@/lib/word-documents";
 import type {
   ClientAIAction,
   Exam,
@@ -62,7 +68,7 @@ import { AIPanel, type ExecutedActionResult } from "./AIPanel";
 import { ExamsWorkspace } from "./ExamsWorkspace";
 import { FlashcardsWorkspace } from "./FlashcardsWorkspace";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
-import { PdfViewer } from "./PdfViewer";
+import { PdfViewer, type PdfViewerHandle } from "./PdfViewer";
 import { ReviewSession } from "./ReviewSession";
 import { SubjectIcon } from "./subject-catalog";
 import { SubjectModal } from "./SubjectModal";
@@ -104,6 +110,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
   // Paneles laterales (escritorio + drawers móvil)
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  const [aiExpanded, setAiExpanded] = useState(false);
   const [mobileDrawer, setMobileDrawer] = useState<"none" | "left" | "right">("none");
 
   // Fase 5A & 5B · Pestaña activa + Flashcards FSRS + Exámenes
@@ -137,6 +144,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
   } | null>(null);
   const [selection, setSelection] = useState("");
   const editorRef = useRef<NoteEditorHandle>(null);
+  const pdfViewerRef = useRef<PdfViewerHandle>(null);
   const emptyMdInputRef = useRef<HTMLInputElement>(null);
 
   const {
@@ -478,6 +486,21 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
     setMobileDrawer("none");
   }
 
+  async function handleCreateWordDoc(folderId: string | null = null) {
+    if (!repo || !activeSubjectId) return;
+    const created = await repo.createNote(activeSubjectId, {
+      title: "Nuevo documento",
+      content: "# Nuevo documento\n\n",
+      folderId,
+    });
+    setNoteEditorModePref(created.id, "visual");
+    setNotes((prev) => [created, ...prev]);
+    setAllNotes((prev) => [created, ...prev]);
+    setActiveNoteId(created.id);
+    setActivePdfId(null);
+    setMobileDrawer("none");
+  }
+
   // --- Handlers de Carpetas e Importación ------------------------------------
 
   async function handleCreateFolder(name: string, parentId: string | null) {
@@ -511,7 +534,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
     const classified = entries.map(classifyImportedEntry);
     const importables = classified.filter((c) => c.kind !== "skipped");
     if (importables.length === 0) {
-      setBannerError("No se encontraron archivos .md, .txt o .pdf compatibles.");
+      setBannerError("No se encontraron archivos Word (.docx), texto (.txt, .rtf), .md o .pdf compatibles.");
       return;
     }
 
@@ -530,14 +553,16 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         for (const seg of segments) {
           const clean = seg.trim();
           if (!clean) continue;
-          const key = `${parentId ?? "root"}::${clean.toLowerCase()}`;
-          let existing = folderCache.get(key);
+          const key = `${parentId ?? "root"}::${clean.toLowerCase()}`,
+            existing = folderCache.get(key);
           if (!existing) {
-            existing = await repo.createFolder(activeSubjectId, { name: clean, parentId });
-            folderCache.set(key, existing);
-            createdFolders.push(existing);
+            const created = await repo.createFolder(activeSubjectId, { name: clean, parentId });
+            folderCache.set(key, created);
+            createdFolders.push(created);
+            parentId = created.id;
+          } else {
+            parentId = existing.id;
           }
-          parentId = existing.id;
         }
         return parentId;
       };
@@ -552,12 +577,20 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         const folderId = await ensureFolderPath(item.folderSegments);
 
         if (item.kind === "note") {
-          const text = (await item.file.text()).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+          const parsedDoc = await parseWordOrTextFile(item.file);
           const note = await repo.createNote(activeSubjectId, {
-            title: item.title,
-            content: text,
+            title: parsedDoc.title || item.title,
+            content: parsedDoc.markdown,
             folderId,
           });
+          if (
+            parsedDoc.format === "docx" ||
+            parsedDoc.format === "rtf" ||
+            parsedDoc.format === "txt" ||
+            parsedDoc.format === "html"
+          ) {
+            setNoteEditorModePref(note.id, "visual");
+          }
           createdNotes.push(note);
           try {
             const parsed = parseRemNoteMarkdown(note.content, note.id);
@@ -978,10 +1011,56 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         return { detail: `Asignatura "${target.name}" eliminada` };
       }
 
+      if (
+        action.kind === "study.pdf_add_annotations" ||
+        action.kind === "study.pdf_update_annotations" ||
+        action.kind === "study.pdf_replace_annotations" ||
+        action.kind === "study.pdf_delete_annotations"
+      ) {
+        const targetPdfId = action.payload.pdfId || aiPdfId || activePdfId;
+        if (!targetPdfId) {
+          throw new Error("No hay ningún PDF seleccionado para editar sus anotaciones.");
+        }
+
+        if (pdfViewerRef.current && pdfViewerRef.current.getPdfId() === targetPdfId) {
+          return pdfViewerRef.current.applyAiAnnotationAction(action);
+        }
+
+        const doc = await loadPdfAnnotations(targetPdfId);
+        const prevPages = doc.pages;
+        const res = mutatePdfAnnotationsPages(prevPages, action);
+        if (!res.changed) return { detail: res.detail };
+        await savePdfAnnotations({
+          ...doc,
+          pages: res.nextPages,
+          updatedAt: nowIso(),
+        });
+        return {
+          detail: res.detail,
+          undo: async () => {
+            const latest = await loadPdfAnnotations(targetPdfId);
+            await savePdfAnnotations({
+              ...latest,
+              pages: prevPages,
+              updatedAt: nowIso(),
+            });
+          },
+        };
+      }
+
       throw new Error("Acción de estudio no soportada.");
     },
-    [repo, subjects, notes, activeSubjectId, activeNoteId, activePdfId, loadSubjectData],
+    [repo, subjects, notes, activeSubjectId, activeNoteId, activePdfId, aiPdfId, loadSubjectData],
   );
+
+  const getActivePdfVisualContext = useCallback(async () => {
+    const viewer = pdfViewerRef.current;
+    if (!viewer || !activePdfId || aiPdfId !== activePdfId) return null;
+    if (viewer.getPdfId() !== activePdfId) return null;
+    const annotationsContext = viewer.getAnnotationsContext();
+    const pageImage = await viewer.captureCurrentPageImage();
+    return { annotationsContext, pageImage };
+  }, [activePdfId, aiPdfId]);
 
   // --- Handlers de PDFs ------------------------------------------------------
 
@@ -1082,6 +1161,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         setMobileDrawer("none");
       }}
       onCreateNote={(folderId) => void handleCreateNote(folderId ?? null)}
+      onCreateWordDoc={(folderId) => void handleCreateWordDoc(folderId ?? null)}
       onDeleteNote={(n) => setConfirmTarget({ kind: "note", item: n })}
       onSelectPdf={(id) => {
         setActivePdfId(id);
@@ -1108,11 +1188,16 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
       pdfs={pdfs}
       selectedPdfId={aiPdfId}
       onSelectPdfId={setAiPdfId}
+      hasActivePdfVisual={Boolean(activePdfId && aiPdfId === activePdfId)}
+      getActivePdfVisualContext={getActivePdfVisualContext}
       selection={selection}
       onClearSelection={() => setSelection("")}
       onAppendToNote={handleAppendToNote}
       onExecuteAction={handleExecuteStudyAction}
+      expanded={aiExpanded}
+      onToggleExpand={() => setAiExpanded((v) => !v)}
       onClose={() => {
+        setAiExpanded(false);
         setRightOpen(false);
         setMobileDrawer("none");
       }}
@@ -1341,10 +1426,12 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
           <section className="flex-1 min-w-0 h-full min-h-0 flex flex-col">
             {activePdf ? (
               <PdfViewer
+                ref={pdfViewerRef}
                 repo={repo}
                 pdf={activePdf}
                 onClose={() => setActivePdfId(null)}
                 onAskAi={handleAskAiAboutPdf}
+                onEditWithAi={handleAskAiAboutPdf}
                 onGenerateFlashcards={(pdf) => setAiFlashcardsTarget({ kind: "pdf", pdf })}
               />
             ) : activeNote ? (
@@ -1413,17 +1500,25 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
                     <>
                       <button
                         type="button"
+                        onClick={() => void handleCreateWordDoc()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-surface hover:bg-elevated border border-white/[0.09] px-4 py-2 text-[13px] font-medium text-label transition-colors"
+                      >
+                        <Plus className="w-4 h-4 text-accent" />
+                        <span>Nuevo Word</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => emptyMdInputRef.current?.click()}
                         disabled={Boolean(importingFolder)}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-surface hover:bg-elevated border border-white/[0.09] px-4 py-2 text-[13px] font-medium text-label transition-colors disabled:opacity-50"
                       >
                         <FileUp className="w-4 h-4 text-accent" />
-                        <span>Importar .md</span>
+                        <span>Importar Word / .md</span>
                       </button>
                       <input
                         ref={emptyMdInputRef}
                         type="file"
-                        accept=".md,.markdown,text/markdown,.txt,text/plain"
+                        accept=".docx,.doc,.rtf,.md,.markdown,text/markdown,.txt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/rtf,text/rtf"
                         multiple
                         className="hidden"
                         onChange={(e) => {
@@ -1448,6 +1543,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
               defaultWidth={360}
               minWidth={280}
               maxWidth={680}
+              expanded={aiExpanded}
               ariaLabel="Redimensionar panel de IA"
             >
               {aiPanelNode}
@@ -1482,11 +1578,20 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
 
               {mobileDrawer === "right" && (
                 <>
+                  {!aiExpanded && (
+                    <div
+                      className="flex-1 bg-black/60 backdrop-blur-sm"
+                      onClick={() => setMobileDrawer("none")}
+                    />
+                  )}
                   <div
-                    className="flex-1 bg-black/60 backdrop-blur-sm"
-                    onClick={() => setMobileDrawer("none")}
-                  />
-                  <div className="w-[90%] max-w-sm h-full bg-canvas border-l border-white/[0.1] shadow-2xl pt-safe pb-safe overflow-hidden flex flex-col">
+                    className={cn(
+                      "h-full bg-canvas shadow-2xl pt-safe pb-safe overflow-hidden flex flex-col",
+                      aiExpanded
+                        ? "w-full max-w-none"
+                        : "w-[90%] max-w-sm border-l border-white/[0.1]",
+                    )}
+                  >
                     {aiPanelNode}
                   </div>
                 </>

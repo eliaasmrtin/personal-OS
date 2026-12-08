@@ -113,6 +113,86 @@ export interface AISource {
   publisher?: string;
 }
 
+export interface AIMediaItem {
+  id: string;
+  kind: "generated_image" | "web_image";
+  url: string;
+  alt: string;
+  caption?: string;
+  sourceUrl?: string;
+  attribution?: string;
+  aspectRatio?: string;
+}
+
+export interface PdfAnnotationSummary {
+  id: string;
+  kind: "stroke" | "shape" | "text";
+  tool?: "pen" | "highlighter";
+  shape?: "line" | "arrow" | "rect" | "ellipse";
+  color: string;
+  text?: string;
+  bounds: { x1: number; y1: number; x2: number; y2: number };
+}
+
+export interface PdfAnnotationsContext {
+  pdfId: string;
+  pdfName: string;
+  currentPage: number;
+  totalPages: number;
+  currentPageAnnotations: PdfAnnotationSummary[];
+  pagesWithAnnotations: Array<{ page: number; count: number }>;
+}
+
+export type AIPdfAnnotationDraft =
+  | {
+      kind: "shape";
+      shape: "line" | "arrow" | "rect" | "ellipse";
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color?: string;
+      size?: number;
+      fill?: boolean;
+    }
+  | {
+      kind: "text";
+      x: number;
+      y: number;
+      text: string;
+      width?: number;
+      fontSize?: number;
+      color?: string;
+      bg?: boolean;
+    }
+  | {
+      kind: "stroke";
+      tool: "pen" | "highlighter";
+      points: Array<{ x: number; y: number; p?: number }>;
+      color?: string;
+      size?: number;
+      opacity?: number;
+    };
+
+export interface AIPdfAnnotationUpdate {
+  id: string;
+  color?: string;
+  size?: number;
+  fontSize?: number;
+  text?: string;
+  bg?: boolean;
+  fill?: boolean;
+  dx?: number;
+  dy?: number;
+  x?: number;
+  y?: number;
+  width?: number;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+}
+
 export interface ChatActionItem {
   action: ClientAIAction;
   status: "applied" | "pending" | "confirmed" | "cancelled" | "undone" | "failed";
@@ -210,6 +290,7 @@ export interface ChatMessage {
   label?: string;
   error?: boolean;
   sources?: AISource[];
+  media?: AIMediaItem[];
   actions?: ChatActionItem[];
   statusLabel?: string;
   modelMeta?: AIMessageModelMeta;
@@ -235,6 +316,7 @@ export interface StudyRequestBody {
   selection?: string;
   note?: { title: string; content: string } | null;
   pdf?: { name: string; base64: string } | null;
+  pdfAnnotationsContext?: PdfAnnotationsContext | null;
   attachments?: AIIncomingAttachment[];
   subjectName?: string;
   reasoning?: AIReasoningMode;
@@ -509,6 +591,56 @@ export type ClientAIAction =
     }
   | {
       id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.pdf_add_annotations";
+      payload: {
+        pdfId?: string;
+        page: number;
+        annotations: AIPdfAnnotationDraft[];
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.pdf_update_annotations";
+      payload: {
+        pdfId?: string;
+        page: number;
+        updates: AIPdfAnnotationUpdate[];
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.pdf_replace_annotations";
+      payload: {
+        pdfId?: string;
+        page: number;
+        removeIds: string[];
+        add: AIPdfAnnotationDraft[];
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "confirm";
+      summary: string;
+      kind: "study.pdf_delete_annotations";
+      payload: {
+        pdfId?: string;
+        page: number;
+        ids?: string[];
+        clearPage?: boolean;
+      };
+    }
+  | {
+      id: string;
       domain: "workspace";
       mode: "auto";
       summary: string;
@@ -570,6 +702,7 @@ export type AIStreamEvent =
     }
   | { type: "text"; delta: string }
   | { type: "sources"; sources: AISource[] }
+  | { type: "media"; media: AIMediaItem[] }
   | { type: "action"; action: ClientAIAction }
   | { type: "error"; message: string };
 

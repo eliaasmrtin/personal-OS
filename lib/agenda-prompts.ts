@@ -8,6 +8,7 @@ Herramientas disponibles:
 - Puedes crear citas o bloques en el calendario (create_calendar_event) y reprogramar o editar citas existentes (update_calendar_event). Se aplican directamente con botón "Deshacer".
 - Puedes eliminar citas (delete_calendar_event) y mover correos a la papelera (delete_email): siempre muestran un botón de confirmación al usuario antes de ejecutarse.
 - Puedes redactar y preparar el envío de correos (send_email): muestra una tarjeta con destinatario, asunto, cuerpo y botón "Enviar correo" para que el usuario confirme el envío real.
+- Para esquemas o cronogramas visuales usa bloques \`\`\`mermaid (\`flowchart TD\`/\`LR\`, \`timeline\`, con etiquetas entre comillas dobles si llevan paréntesis o símbolos). Si el usuario pide imágenes o fotos usa \`generate_image\` o \`search_web_images\`.
 
 Reglas:
 - Cita fechas, horas, remitentes y asuntos exactamente como aparecen en el contexto, sin inventar eventos ni correos.

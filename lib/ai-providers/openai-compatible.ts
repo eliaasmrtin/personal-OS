@@ -353,6 +353,9 @@ export class OpenAICompatibleProvider implements AIProvider {
           }
           yield { type: "sources", sources: [...collectedSources] };
         }
+        if (out.media?.length) {
+          yield { type: "media", media: out.media };
+        }
         if (out.clientAction) {
           yield { type: "action", action: out.clientAction };
         }

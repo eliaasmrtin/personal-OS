@@ -94,6 +94,36 @@ export function isGeminiAIStudioConfigured(): boolean {
   return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim().length > 0;
 }
 
+/**
+ * Crea un cliente GoogleGenAI para generación de imágenes (AI Studio si hay API key,
+ * o Vertex AI si está configurado). Devuelve null si ninguno está disponible.
+ */
+export function createGeminiMediaClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+  if (apiKey) {
+    return new GoogleGenAI({ apiKey });
+  }
+  const credentials = parseVertexCredentials();
+  const project = getVertexProject(credentials);
+  const location = (process.env.GOOGLE_CLOUD_LOCATION || "global").trim();
+  if (credentials && project) {
+    return new GoogleGenAI({
+      vertexai: true,
+      project,
+      location,
+      googleAuthOptions: { credentials },
+    });
+  }
+  const vertexApiKey = getVertexApiKey();
+  if (vertexApiKey) {
+    return new GoogleGenAI({
+      vertexai: true,
+      apiKey: vertexApiKey,
+    });
+  }
+  return null;
+}
+
 export function isRateLimitError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const status = (err as { status?: number }).status;
@@ -365,6 +395,9 @@ export class GeminiProvider implements AIProvider {
             }
           }
           yield { type: "sources", sources: [...collectedSources] };
+        }
+        if (out.media?.length) {
+          yield { type: "media", media: out.media };
         }
         if (out.clientAction) {
           yield { type: "action", action: out.clientAction };

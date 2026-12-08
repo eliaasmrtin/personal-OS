@@ -10,6 +10,7 @@ import {
 } from "@/lib/ai";
 import { STUDY_DATA_TOOLS, tryHandleStudyDataTool } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
+import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import { tryHandleWebTool, WEB_TOOL_DEFINITIONS } from "@/lib/ai-web-tools";
 import {
@@ -128,6 +129,28 @@ export async function POST(req: Request) {
     );
   }
 
+  if (body.pdfAnnotationsContext) {
+    const pctx = body.pdfAnnotationsContext;
+    const pagesSummary =
+      pctx.pagesWithAnnotations.length > 0
+        ? pctx.pagesWithAnnotations.map((p) => `pág.${p.page} (${p.count})`).join(", ")
+        : "ninguna";
+    const itemsText =
+      pctx.currentPageAnnotations.length > 0
+        ? pctx.currentPageAnnotations
+            .map((a) => {
+              const desc = a.tool || a.shape || a.kind;
+              const bounds = `x1=${a.bounds.x1},y1=${a.bounds.y1},x2=${a.bounds.x2},y2=${a.bounds.y2}`;
+              const txt = a.text ? ` | texto="${a.text.replace(/\n/g, " ")}"` : "";
+              return `- [id=${a.id}] ${a.kind}(${desc}) color=${a.color} [${bounds}]${txt}`;
+            })
+            .join("\n")
+        : "(Sin anotaciones en esta página todavía)";
+    contextBlocks.push(
+      `<anotaciones_pdf_actual pdfId="${pctx.pdfId}" nombre="${pctx.pdfName.replace(/"/g, "'")}" pagina_actual="${pctx.currentPage}" total_paginas="${pctx.totalPages}" paginas_con_trazos="${pagesSummary}">\n${itemsText}\n</anotaciones_pdf_actual>`,
+    );
+  }
+
   try {
     const resolved = await resolveIncomingAttachments(req, body.attachments);
     attachments.push(...resolved.binaryAttachments);
@@ -197,11 +220,15 @@ export async function POST(req: Request) {
       maxOutputTokens: 8192,
       quotaChecked: true,
       enableCodeExecution: enableAgenticTools,
-      tools: enableAgenticTools ? [...WEB_TOOL_DEFINITIONS, ...STUDY_DATA_TOOLS] : undefined,
+      tools: enableAgenticTools
+        ? [...WEB_TOOL_DEFINITIONS, ...MEDIA_TOOL_DEFINITIONS, ...STUDY_DATA_TOOLS]
+        : undefined,
       onToolCall: enableAgenticTools
         ? async (call) => {
             const webRes = await tryHandleWebTool(call.name, call.arguments);
             if (webRes) return webRes;
+            const mediaRes = await tryHandleMediaTool(call.name, call.arguments);
+            if (mediaRes) return mediaRes;
             const dataRes = tryHandleStudyDataTool(call.name, call.arguments);
             if (dataRes) return dataRes;
             return { result: { error: `Herramienta desconocida: ${call.name}` } };

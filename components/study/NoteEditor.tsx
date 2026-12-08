@@ -4,10 +4,12 @@ import { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react
 import {
   BookOpenCheck,
   Check,
+  ChevronDown,
   Columns2,
   Copy,
   Download,
   Eye,
+  FileText,
   Layers,
   LoaderCircle,
   Maximize2,
@@ -21,9 +23,16 @@ import { Modal } from "@/components/ui/Modal";
 import { FLASHCARD_PRIORITIES, FLASHCARD_PRIORITY_META } from "@/lib/flashcard-priority";
 import { flashcardTypeLabel, parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import type { FlashcardPriority, Note } from "@/lib/types";
-import { cn, countWords, downloadText, slugify } from "@/lib/utils";
+import { cn, countWords, downloadBlob, downloadText, slugify } from "@/lib/utils";
+import {
+  exportMarkdownToDocxBlob,
+  exportMarkdownToPlainText,
+  getNoteEditorModePref,
+  setNoteEditorModePref,
+} from "@/lib/word-documents";
 import { EditorToolbar, type SnippetInsertion } from "./EditorToolbar";
 import { FlashcardContent } from "./FlashcardContent";
+import { VisualWordEditor } from "./VisualWordEditor";
 
 const REMNOTE_GUIDE_ITEMS: {
   label: string;
@@ -86,7 +95,7 @@ const REMNOTE_GUIDE_ITEMS: {
   },
 ];
 
-export type EditorViewMode = "write" | "split" | "read";
+export type EditorViewMode = "visual" | "write" | "split" | "read";
 
 export interface NoteEditorHandle {
   appendMarkdown: (markdown: string) => void;
@@ -122,23 +131,33 @@ export function NoteEditor({
 }: NoteEditorProps) {
   const [title, setTitle] = useState(note.title);
   const [content, setContent] = useState(note.content);
-  const [view, setView] = useState<EditorViewMode>(() =>
-    typeof window !== "undefined" && window.innerWidth < 768 ? "write" : "split",
-  );
+  const [view, setView] = useState<EditorViewMode>(() => {
+    const saved = getNoteEditorModePref(note.id);
+    if (saved) return saved;
+    return typeof window !== "undefined" && window.innerWidth < 768 ? "write" : "split";
+  });
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving">("saved");
   const [guideOpen, setGuideOpen] = useState(false);
   const [priorityOpen, setPriorityOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportingDocx, setExportingDocx] = useState(false);
   const [cardsPreviewOpen, setCardsPreviewOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const guideRef = useRef<HTMLDivElement>(null);
   const priorityRef = useRef<HTMLDivElement>(null);
+  const exportRef = useRef<HTMLDivElement>(null);
   const latestRef = useRef({ id: note.id, title: note.title, content: note.content, dirty: false });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  function changeView(nextView: EditorViewMode) {
+    setView(nextView);
+    setNoteEditorModePref(note.id, nextView);
+  }
+
   useEffect(() => {
-    if (!guideOpen && !priorityOpen) return;
+    if (!guideOpen && !priorityOpen && !exportOpen) return;
     const onDown = (e: MouseEvent) => {
       if (guideOpen && guideRef.current && !guideRef.current.contains(e.target as Node)) {
         setGuideOpen(false);
@@ -146,10 +165,13 @@ export function NoteEditor({
       if (priorityOpen && priorityRef.current && !priorityRef.current.contains(e.target as Node)) {
         setPriorityOpen(false);
       }
+      if (exportOpen && exportRef.current && !exportRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
+      }
     };
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
-  }, [guideOpen, priorityOpen]);
+  }, [guideOpen, priorityOpen, exportOpen]);
 
   const activePriorityMeta = FLASHCARD_PRIORITY_META[flashcardPriority];
 
@@ -447,7 +469,7 @@ export function NoteEditor({
                       key={item.token}
                       type="button"
                       onClick={() => {
-                        if (view === "read") setView("split");
+                        if (view === "read" || view === "visual") changeView("split");
                         setTimeout(() => handleInsert(item.snippet), 0);
                         setGuideOpen(false);
                       }}
@@ -482,7 +504,7 @@ export function NoteEditor({
             </button>
           )}
 
-          {/* Selector de los 3 modos de vista */}
+          {/* Selector de los 4 modos de vista */}
           <div
             role="tablist"
             aria-label="Modo de vista del editor"
@@ -490,7 +512,8 @@ export function NoteEditor({
           >
             {(
               [
-                { id: "write", label: "Escribir", Icon: PenLine },
+                { id: "visual", label: "Word", Icon: FileText },
+                { id: "write", label: "Markdown", Icon: PenLine },
                 { id: "split", label: "Dividida", Icon: Columns2 },
                 { id: "read", label: "Lectura", Icon: Eye },
               ] as const
@@ -502,7 +525,7 @@ export function NoteEditor({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setView(id)}
+                  onClick={() => changeView(id)}
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors",
                     active
@@ -552,69 +575,133 @@ export function NoteEditor({
             <span className="hidden xl:inline">{copied ? "Copiado" : "Copiar"}</span>
           </button>
 
-          {/* Exportar .md */}
-          <button
-            type="button"
-            onClick={() => downloadText(content, `${slugify(title)}.md`)}
-            title="Exportar apunte a Markdown (.md)"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-surface border border-white/[0.07] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">.md</span>
-          </button>
+          {/* Exportar (.docx Word / .md / .txt) */}
+          <div className="relative" ref={exportRef}>
+            <button
+              type="button"
+              disabled={exportingDocx}
+              onClick={() => setExportOpen((v) => !v)}
+              title="Exportar como Word (.docx), Markdown (.md) o Texto (.txt)"
+              className="inline-flex items-center gap-1 rounded-lg bg-surface border border-white/[0.07] px-2.5 py-1.5 text-[12px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
+            >
+              {exportingDocx ? (
+                <LoaderCircle className="w-3.5 h-3.5 animate-spin text-accent" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden xl:inline">Exportar</span>
+              <ChevronDown className="w-3 h-3 text-label-3" />
+            </button>
+
+            {exportOpen && (
+              <div className="fixed sm:absolute right-4 sm:right-0 mt-1.5 z-40 w-48 rounded-xl bg-elevated border border-white/[0.1] shadow-2xl shadow-black/75 p-1.5 space-y-0.5 animate-scale-in">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setExportOpen(false);
+                    setExportingDocx(true);
+                    try {
+                      const blob = await exportMarkdownToDocxBlob(title, content);
+                      downloadBlob(blob, `${slugify(title)}.docx`);
+                    } finally {
+                      setExportingDocx(false);
+                    }
+                  }}
+                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] text-label hover:bg-white/[0.07] transition-colors"
+                >
+                  <span>Word (.docx)</span>
+                  <span className="text-[10px] font-mono text-accent">DOCX</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportOpen(false);
+                    downloadText(content, `${slugify(title)}.md`);
+                  }}
+                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] text-label hover:bg-white/[0.07] transition-colors"
+                >
+                  <span>Markdown (.md)</span>
+                  <span className="text-[10px] font-mono text-label-3">MD</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportOpen(false);
+                    downloadText(exportMarkdownToPlainText(title, content), `${slugify(title)}.txt`);
+                  }}
+                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] text-label hover:bg-white/[0.07] transition-colors"
+                >
+                  <span>Texto plano (.txt)</span>
+                  <span className="text-[10px] font-mono text-label-3">TXT</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Barra de herramientas Markdown + LaTeX (oculta en modo lectura pura) */}
-      {view !== "read" && <EditorToolbar onInsert={handleInsert} />}
+      {/* Barra de herramientas Markdown + LaTeX (oculta en lectura y en modo Word que tiene su propia barra) */}
+      {(view === "write" || view === "split") && <EditorToolbar onInsert={handleInsert} />}
 
       {/* Área principal */}
-      <div
-        className={cn(
-          "flex-1 min-h-0 grid",
-          view === "split" ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1",
-        )}
-      >
-        {view !== "read" && (
-          <div
-            className={cn(
-              "min-h-0 flex flex-col",
-              view === "split" && "border-b lg:border-b-0 lg:border-r border-white/[0.06]",
-            )}
-          >
-            <textarea
-              ref={textareaRef}
-              value={content}
-              onChange={(e) => {
-                const v = e.target.value;
-                setContent(v);
-                scheduleSave(title, v);
-              }}
-              onKeyDown={handleKeyDown}
-              onSelect={handleSelect}
-              onMouseUp={handleSelect}
-              onKeyUp={handleSelect}
-              spellCheck={false}
-              placeholder="Escribe tus apuntes en Markdown y fórmulas LaTeX con $...$ o $$...$$"
-              className="editor-textarea flex-1 w-full h-full resize-none bg-transparent p-5 sm:p-6 text-label placeholder:text-label-3 focus:outline-none overflow-y-auto"
-            />
-          </div>
-        )}
-
-        {view !== "write" && (
-          <div className="min-h-0 overflow-y-auto bg-canvas/35 p-5 sm:p-8">
-            <div className={cn("mx-auto", view === "read" ? "max-w-3xl py-2" : "max-w-none")}>
-              {content.trim() ? (
-                <MarkdownRenderer content={content} />
-              ) : (
-                <p className="text-[14px] text-label-3 italic">
-                  La vista previa de Markdown y LaTeX aparecerá aquí…
-                </p>
+      {view === "visual" ? (
+        <VisualWordEditor
+          markdown={content}
+          onChangeMarkdown={(nextMd) => {
+            setContent(nextMd);
+            scheduleSave(title, nextMd);
+          }}
+          onSaveNow={() => void flushSave()}
+          onSelectionChange={(sel) => onSelectionChange(sel)}
+        />
+      ) : (
+        <div
+          className={cn(
+            "flex-1 min-h-0 grid",
+            view === "split" ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1",
+          )}
+        >
+          {view !== "read" && (
+            <div
+              className={cn(
+                "min-h-0 flex flex-col",
+                view === "split" && "border-b lg:border-b-0 lg:border-r border-white/[0.06]",
               )}
+            >
+              <textarea
+                ref={textareaRef}
+                value={content}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setContent(v);
+                  scheduleSave(title, v);
+                }}
+                onKeyDown={handleKeyDown}
+                onSelect={handleSelect}
+                onMouseUp={handleSelect}
+                onKeyUp={handleSelect}
+                spellCheck={false}
+                placeholder="Escribe tus apuntes en Markdown y fórmulas LaTeX con $...$ o $$...$$"
+                className="editor-textarea flex-1 w-full h-full resize-none bg-transparent p-5 sm:p-6 text-label placeholder:text-label-3 focus:outline-none overflow-y-auto"
+              />
             </div>
-          </div>
-        )}
-      </div>
+          )}
+
+          {view !== "write" && (
+            <div className="min-h-0 overflow-y-auto bg-canvas/35 p-5 sm:p-8">
+              <div className={cn("mx-auto", view === "read" ? "max-w-3xl py-2" : "max-w-none")}>
+                {content.trim() ? (
+                  <MarkdownRenderer content={content} />
+                ) : (
+                  <p className="text-[14px] text-label-3 italic">
+                    La vista previa de Markdown y LaTeX aparecerá aquí…
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       {/* Modal de previsualización rápida y repaso directo de flashcards del apunte */}
       <Modal
         open={cardsPreviewOpen}

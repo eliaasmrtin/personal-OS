@@ -11,7 +11,7 @@ import {
   PanelRightClose,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
-import { AIMessageExtras } from "@/components/ui/AIMessageExtras";
+import { AIPanelExpandButton, AIMessageExtras } from "@/components/ui/AIMessageExtras";
 import { ChatComposer } from "@/components/ui/ChatComposer";
 import { ChatHistoryBar } from "@/components/ui/ChatHistoryBar";
 import { ChatMessageAttachments } from "@/components/ui/ChatMessageAttachments";
@@ -24,6 +24,7 @@ import { BRIEFING_CATEGORY_MAP } from "@/lib/briefing-catalog";
 import { BRIEFING_QUICK_ACTIONS } from "@/lib/briefing-prompts";
 import type {
   AIIncomingAttachment,
+  AIMediaItem,
   AISource,
   BriefingAIRequestBody,
   BriefingNewsItem,
@@ -31,7 +32,7 @@ import type {
   ChatAttachmentMeta,
   ChatMessage,
 } from "@/lib/types";
-import { usePersistentChat } from "@/lib/use-persistent-chat";
+import { mediaItemsToAttachments, usePersistentChat } from "@/lib/use-persistent-chat";
 import { cn, sanitizeExternalUrl, uid } from "@/lib/utils";
 
 interface BriefingAIPanelProps {
@@ -40,6 +41,8 @@ interface BriefingAIPanelProps {
   executiveSummary: string;
   onSelectNews: (item: BriefingNewsItem | null) => void;
   onSaveAnswerToStudy?: (item: BriefingNewsItem, markdown: string) => void;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   onClose?: () => void;
 }
 
@@ -49,6 +52,8 @@ export function BriefingAIPanel({
   executiveSummary,
   onSelectNews,
   onSaveAnswerToStudy,
+  expanded = false,
+  onToggleExpand,
   onClose,
 }: BriefingAIPanelProps) {
   const {
@@ -181,6 +186,7 @@ export function BriefingAIPanel({
       }
 
       let streamErr: string | null = null;
+      const collectedMedia: AIMediaItem[] = [];
       const finalText = await consumeAIStream(res, {
         onText: (fullText) => {
           const { cleanText } = parseMemoryTags(fullText);
@@ -204,6 +210,13 @@ export function BriefingAIPanel({
         onSources: (sources: AISource[]) => {
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, sources } : m)),
+          );
+        },
+        onMedia: (media: AIMediaItem[]) => {
+          collectedMedia.push(...media);
+          const snapshot = [...collectedMedia];
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, media: snapshot } : m)),
           );
         },
         onError: (msg) => {
@@ -231,7 +244,7 @@ export function BriefingAIPanel({
       if (!parsed.cleanText.trim()) {
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId
+            m.id === assistantId && !(m.media?.length)
               ? { ...m, content: "_Sin respuesta del modelo._", statusLabel: undefined }
               : { ...m, statusLabel: undefined },
           ),
@@ -242,6 +255,8 @@ export function BriefingAIPanel({
         await persistAssistantReply({
           conversationId: activeConvId,
           content: assistantReply,
+          attachments:
+            collectedMedia.length > 0 ? mediaItemsToAttachments(collectedMedia) : undefined,
           modelUsed: resolvedModelUsed,
         }).catch(() => undefined);
       }
@@ -320,6 +335,13 @@ export function BriefingAIPanel({
                 if (wasActive) setMessages([]);
               }}
             />
+            {onToggleExpand && (
+              <AIPanelExpandButton
+                expanded={expanded}
+                onToggle={onToggleExpand}
+                restoreLabel="Briefing"
+              />
+            )}
             {onClose && (
               <button
                 type="button"
@@ -432,7 +454,13 @@ export function BriefingAIPanel({
       </div>
 
       {/* Conversación */}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
+        <div
+          className={cn(
+            messages.length === 0 ? "h-full" : "space-y-3",
+            expanded && "max-w-4xl mx-auto w-full py-2",
+          )}
+        >
         {messages.length === 0 ? (
           <div className="h-full flex items-center justify-center text-center px-5 py-8">
             <p className="text-[12.5px] text-label-3 leading-relaxed">
@@ -495,6 +523,7 @@ export function BriefingAIPanel({
                       statusLabel={msg.statusLabel}
                       isStreaming={isLastAssistant}
                       sources={msg.sources}
+                      media={msg.media}
                       savedMemories={msg.savedMemories}
                       modelMeta={msg.modelMeta}
                     />
@@ -546,26 +575,29 @@ export function BriefingAIPanel({
             );
           })
         )}
+        </div>
       </div>
 
       {/* Entrada */}
       <div className="p-3 border-t border-white/[0.06]">
-        <ChatComposer
-          value={input}
-          onChange={setInput}
-          drafts={drafts}
-          onDraftsChange={setDrafts}
-          onSend={() => void sendMessage(input)}
-          onStop={() => abortRef.current?.abort()}
-          streaming={streaming}
-          error={attachError}
-          onError={setAttachError}
-          placeholder={
-            selectedNews
-              ? "Pregunta, debate o adjunta imágenes/PDFs sobre esta noticia…"
-              : "Pregunta o adjunta documentos sobre el pulso del día…"
-          }
-        />
+        <div className={cn(expanded && "max-w-4xl mx-auto w-full")}>
+          <ChatComposer
+            value={input}
+            onChange={setInput}
+            drafts={drafts}
+            onDraftsChange={setDrafts}
+            onSend={() => void sendMessage(input)}
+            onStop={() => abortRef.current?.abort()}
+            streaming={streaming}
+            error={attachError}
+            onError={setAttachError}
+            placeholder={
+              selectedNews
+                ? "Pregunta, debate o adjunta imágenes/PDFs sobre esta noticia…"
+                : "Pregunta o adjunta documentos sobre el pulso del día…"
+            }
+          />
+        </div>
       </div>
     </div>
   );

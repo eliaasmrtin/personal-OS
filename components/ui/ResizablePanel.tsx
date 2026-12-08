@@ -219,6 +219,7 @@ interface ResizableAsideProps {
   defaultWidth: number;
   minWidth: number;
   maxWidth: number;
+  expanded?: boolean;
   ariaLabel?: string;
   className?: string;
   children: React.ReactNode;
@@ -230,6 +231,7 @@ export function ResizableAside({
   defaultWidth,
   minWidth,
   maxWidth,
+  expanded = false,
   ariaLabel,
   className,
   children,
@@ -243,21 +245,27 @@ export function ResizableAside({
 
   return (
     <aside
-      style={{ width: `${width}px` }}
+      style={expanded ? undefined : { width: `${width}px` }}
       className={cn(
-        "hidden md:block shrink-0 relative h-full min-h-0",
-        side === "left" ? "border-r" : "border-l",
-        "border-white/[0.07]",
+        expanded
+          ? "fixed inset-0 z-50 w-full h-full bg-canvas flex flex-col pt-safe pb-safe"
+          : cn(
+              "hidden md:block shrink-0 relative h-full min-h-0",
+              side === "left" ? "border-r" : "border-l",
+              "border-white/[0.07]",
+            ),
         className,
       )}
     >
       {children}
-      <ResizeHandle
-        side={side}
-        isDragging={isDragging}
-        ariaLabel={ariaLabel}
-        {...getHandleProps(side)}
-      />
+      {!expanded && (
+        <ResizeHandle
+          side={side}
+          isDragging={isDragging}
+          ariaLabel={ariaLabel}
+          {...getHandleProps(side)}
+        />
+      )}
     </aside>
   );
 }

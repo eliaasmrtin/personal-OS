@@ -1,7 +1,24 @@
 "use client";
 
-import { Brain, Check, ExternalLink, LoaderCircle, Send, Trash2, Undo2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  Brain,
+  Check,
+  Download,
+  ExternalLink,
+  FilePlus2,
+  ImageOff,
+  LoaderCircle,
+  Maximize2,
+  Minimize2,
+  Send,
+  Sparkles,
+  Trash2,
+  Undo2,
+  X,
+} from "lucide-react";
 import type {
+  AIMediaItem,
   AIMemoryContextItem,
   AIMessageModelMeta,
   AIReasoningMode,
@@ -9,7 +26,52 @@ import type {
   AIThinkingLevel,
   ChatActionItem,
 } from "@/lib/types";
-import { cn, sanitizeExternalUrl } from "@/lib/utils";
+import { cn, downloadBlob, sanitizeExternalUrl } from "@/lib/utils";
+
+export function AIPanelExpandButton({
+  expanded,
+  onToggle,
+  restoreLabel = "Reducir",
+}: {
+  expanded: boolean;
+  onToggle: () => void;
+  restoreLabel?: string;
+}) {
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector('[role="dialog"]')) return;
+      onToggle();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expanded, onToggle]);
+
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      title={expanded ? `Volver a ${restoreLabel} (Esc)` : "Ampliar IA a pantalla completa"}
+      aria-label={expanded ? `Volver a ${restoreLabel}` : "Ampliar IA a pantalla completa"}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-md transition-colors",
+        expanded
+          ? "bg-elevated hover:bg-elevated-2 border border-white/[0.1] px-2 py-1 text-[11px] font-medium text-label"
+          : "p-1.5 text-label-3 hover:text-label hover:bg-white/[0.06]",
+      )}
+    >
+      {expanded ? (
+        <>
+          <Minimize2 className="w-3.5 h-3.5 text-accent" />
+          <span>Volver a {restoreLabel}</span>
+        </>
+      ) : (
+        <Maximize2 className="w-3.5 h-3.5" />
+      )}
+    </button>
+  );
+}
 
 export function ReasoningToggle({
   value,
@@ -70,11 +132,13 @@ interface AIMessageExtrasProps {
   isStreaming?: boolean;
   actions?: ChatActionItem[];
   sources?: AISource[];
+  media?: AIMediaItem[];
   savedMemories?: AIMemoryContextItem[];
   modelMeta?: AIMessageModelMeta;
   onUndoAction?: (actionId: string) => void;
   onConfirmAction?: (actionId: string) => void;
   onCancelAction?: (actionId: string) => void;
+  onInsertMediaToNote?: (item: AIMediaItem) => void;
 }
 
 function formatThinkingBadge(level?: AIThinkingLevel): string | null {
@@ -89,17 +153,40 @@ export function AIMessageExtras({
   isStreaming,
   actions,
   sources,
+  media,
   savedMemories,
   modelMeta,
   onUndoAction,
   onConfirmAction,
   onCancelAction,
+  onInsertMediaToNote,
 }: AIMessageExtrasProps) {
+  const [lightboxMedia, setLightboxMedia] = useState<AIMediaItem | null>(null);
+  const [brokenMediaIds, setBrokenMediaIds] = useState<Set<string>>(new Set());
+
   const hasActions = Boolean(actions && actions.length > 0);
   const hasSources = Boolean(sources && sources.length > 0);
+  const hasMedia = Boolean(media && media.length > 0);
   const hasMemories = Boolean(savedMemories && savedMemories.length > 0);
 
-  if (!statusLabel && !hasActions && !hasSources && !hasMemories && !modelMeta) return null;
+  if (!statusLabel && !hasActions && !hasSources && !hasMedia && !hasMemories && !modelMeta) {
+    return null;
+  }
+
+  async function handleDownloadMedia(item: AIMediaItem) {
+    try {
+      if (item.url.startsWith("data:")) {
+        const res = await fetch(item.url);
+        const blob = await res.blob();
+        const ext = blob.type.split("/")[1] || "png";
+        downloadBlob(blob, `${item.alt.slice(0, 32).replace(/[^a-z0-9_-]+/gi, "_") || "imagen"}.${ext}`);
+      } else {
+        window.open(item.url, "_blank", "noopener,noreferrer");
+      }
+    } catch {
+      // ignore download errors
+    }
+  }
 
   return (
     <div className="space-y-2 pt-1">
@@ -234,6 +321,101 @@ export function AIMessageExtras({
         </div>
       )}
 
+      {hasMedia && (
+        <div
+          className={cn(
+            "grid gap-2 pt-1",
+            media!.length === 1 ? "grid-cols-1 max-w-md" : "grid-cols-1 sm:grid-cols-2",
+          )}
+        >
+          {media!.map((item) => {
+            const broken = brokenMediaIds.has(item.id);
+            const safeSource = item.sourceUrl ? sanitizeExternalUrl(item.sourceUrl) : null;
+            return (
+              <div
+                key={item.id}
+                className="group rounded-xl overflow-hidden border border-white/[0.1] bg-surface/90 flex flex-col"
+              >
+                {broken ? (
+                  <div className="h-36 flex flex-col items-center justify-center gap-1.5 text-[11px] text-label-3 bg-canvas/50 px-3 text-center">
+                    <ImageOff className="w-4 h-4" />
+                    <span className="truncate max-w-full">{item.alt}</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxMedia(item)}
+                    className="relative overflow-hidden bg-black/30 cursor-zoom-in text-left"
+                    title="Ampliar imagen"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={item.url}
+                      alt={item.alt}
+                      loading="lazy"
+                      onError={() =>
+                        setBrokenMediaIds((prev) => new Set(prev).add(item.id))
+                      }
+                      className={cn(
+                        "w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]",
+                        media!.length === 1 ? "max-h-72 object-contain bg-black/40" : "h-40",
+                      )}
+                    />
+                    <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/65 backdrop-blur-sm border border-white/[0.12] px-2 py-0.5 text-[10px] font-medium text-white">
+                      {item.kind === "generated_image" ? (
+                        <>
+                          <Sparkles className="w-2.5 h-2.5 text-accent" />
+                          <span>Generada con IA</span>
+                        </>
+                      ) : (
+                        <span>{item.attribution || (safeSource ? getHostname(safeSource) : "Web")}</span>
+                      )}
+                    </span>
+                  </button>
+                )}
+
+                <div className="px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] border-t border-white/[0.06]">
+                  <span className="text-label-2 truncate" title={item.caption || item.alt}>
+                    {item.caption || item.alt}
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onInsertMediaToNote && (
+                      <button
+                        type="button"
+                        onClick={() => onInsertMediaToNote(item)}
+                        title="Insertar imagen en el apunte"
+                        className="rounded p-1 text-label-3 hover:text-label hover:bg-white/[0.07] transition-colors"
+                      >
+                        <FilePlus2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadMedia(item)}
+                      title="Descargar o abrir imagen"
+                      className="rounded p-1 text-label-3 hover:text-label hover:bg-white/[0.07] transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                    {safeSource && (
+                      <a
+                        href={safeSource}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Abrir fuente original"
+                        className="rounded p-1 text-label-3 hover:text-label hover:bg-white/[0.07] transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {hasSources && (
         <div className="pt-1 border-t border-white/[0.06] space-y-1">
           <div className="text-[10px] font-mono uppercase tracking-[0.1em] text-label-3">
@@ -294,6 +476,52 @@ export function AIMessageExtras({
               · Fallback desde {modelMeta.fallbackFrom}
             </span>
           )}
+        </div>
+      )}
+
+      {lightboxMedia && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-fade-in"
+          onClick={() => setLightboxMedia(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxMedia.alt}
+        >
+          <div
+            className="relative max-w-4xl max-h-[90vh] flex flex-col items-center gap-2.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="self-end flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleDownloadMedia(lightboxMedia)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-elevated border border-white/[0.12] px-3 py-1 text-[11.5px] text-label-2 hover:text-label transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Descargar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxMedia(null)}
+                className="rounded-full bg-elevated border border-white/[0.12] p-1.5 text-label-2 hover:text-label transition-colors"
+                aria-label="Cerrar vista previa"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightboxMedia.url}
+              alt={lightboxMedia.alt}
+              className="max-w-full max-h-[78vh] rounded-xl border border-white/[0.1] object-contain shadow-2xl"
+            />
+            <div className="text-center space-y-0.5">
+              <div className="text-[12.5px] text-label">{lightboxMedia.caption || lightboxMedia.alt}</div>
+              {lightboxMedia.attribution && (
+                <div className="text-[11px] text-label-3">{lightboxMedia.attribution}</div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

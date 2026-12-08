@@ -17,6 +17,7 @@ import {
 } from "@/lib/ai";
 import { tryHandleWorkspaceDataTool, WORKSPACE_DATA_TOOLS } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
+import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import type {
   CalendarEventInput,
@@ -405,11 +406,13 @@ export async function POST(req: Request) {
       modelId: body.modelId,
       thinkingLevel: body.thinkingLevel,
       quotaChecked: true,
-      tools: enableTools ? WORKSPACE_DATA_TOOLS : undefined,
+      tools: enableTools ? [...WORKSPACE_DATA_TOOLS, ...MEDIA_TOOL_DEFINITIONS] : undefined,
       onToolCall: enableTools
         ? async (call) => {
             const handled = tryHandleWorkspaceDataTool(call.name, call.arguments);
             if (handled) return handled;
+            const mediaRes = await tryHandleMediaTool(call.name, call.arguments);
+            if (mediaRes) return mediaRes;
             return { result: { error: `Herramienta desconocida: ${call.name}` } };
           }
         : undefined,

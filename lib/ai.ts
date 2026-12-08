@@ -24,6 +24,7 @@ import {
 } from "./ai-providers/openai-compatible";
 import type {
   AILastUsedInfo,
+  AIMediaItem,
   AIModelCatalogItem,
   AIProviderId,
   AIProviderStatusItem,
@@ -66,6 +67,7 @@ export interface AIToolHandlerResult {
   result: Record<string, unknown>;
   statusLabel?: string;
   sources?: AISource[];
+  media?: AIMediaItem[];
   clientAction?: ClientAIAction;
 }
 

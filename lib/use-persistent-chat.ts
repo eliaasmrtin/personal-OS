@@ -7,6 +7,7 @@ import { getSupabase } from "./supabase-client";
 import type {
   AIConversation,
   AIConversationModule,
+  AIMediaItem,
   AIMessageRecord,
   ChatAttachmentMeta,
   ChatMessage,
@@ -56,15 +57,103 @@ async function resolveActiveRepository(): Promise<Repository> {
   return getRepository();
 }
 
+interface PersistedMediaPayload {
+  mediaKind: "generated_image" | "web_image";
+  url?: string;
+  alt?: string;
+  caption?: string;
+  sourceUrl?: string;
+  attribution?: string;
+  aspectRatio?: string;
+}
+
+export function mediaItemsToAttachments(media: AIMediaItem[]): ChatAttachmentMeta[] {
+  return media.map((item) => {
+    const isDataUrl = item.url.startsWith("data:");
+    const isSmallDataUrl = isDataUrl && item.url.length <= 450_000;
+    const payload: PersistedMediaPayload = {
+      mediaKind: item.kind,
+      url: isDataUrl ? undefined : item.url,
+      alt: item.alt,
+      caption: item.caption,
+      sourceUrl: item.sourceUrl,
+      attribution: item.attribution,
+      aspectRatio: item.aspectRatio,
+    };
+    const mimeMatch = isDataUrl ? item.url.match(/^data:([^;]+);/) : null;
+    return {
+      id: item.id,
+      kind: "image",
+      name: item.caption || item.alt || "imagen.png",
+      mimeType: mimeMatch?.[1] || "image/png",
+      size: item.url.length,
+      previewDataUrl: isSmallDataUrl || !isDataUrl ? item.url : undefined,
+      textPreview: JSON.stringify(payload),
+    };
+  });
+}
+
+function attachmentsToMediaItems(attachments?: ChatAttachmentMeta[]): {
+  media: AIMediaItem[];
+  remaining: ChatAttachmentMeta[];
+} {
+  if (!attachments?.length) return { media: [], remaining: [] };
+  const media: AIMediaItem[] = [];
+  const remaining: ChatAttachmentMeta[] = [];
+
+  for (const att of attachments) {
+    if (att.textPreview) {
+      try {
+        const parsed = JSON.parse(att.textPreview) as Partial<PersistedMediaPayload>;
+        if (parsed.mediaKind === "generated_image" || parsed.mediaKind === "web_image") {
+          const url = parsed.url || att.previewDataUrl;
+          if (url) {
+            media.push({
+              id: att.id,
+              kind: parsed.mediaKind,
+              url,
+              alt: parsed.alt || att.name,
+              caption: parsed.caption,
+              sourceUrl: parsed.sourceUrl,
+              attribution: parsed.attribution,
+              aspectRatio: parsed.aspectRatio,
+            });
+            continue;
+          }
+        }
+      } catch {
+        // not a media JSON payload; keep as regular attachment
+      }
+    }
+    remaining.push(att);
+  }
+
+  return { media, remaining };
+}
+
 export function mapRecordsToChatMessages(records: AIMessageRecord[]): ChatMessage[] {
-  return records.map((r) => ({
-    id: r.id,
-    role: r.role,
-    content: r.content,
-    attachments: r.attachments?.length ? r.attachments : undefined,
-    createdAt: r.createdAt,
-    modelUsed: r.modelUsed,
-  }));
+  return records.map((r) => {
+    if (r.role === "assistant") {
+      const { media, remaining } = attachmentsToMediaItems(r.attachments);
+      return {
+        id: r.id,
+        role: r.role,
+        content: r.content,
+        media: media.length > 0 ? media : undefined,
+        attachments: remaining.length > 0 ? remaining : undefined,
+        createdAt: r.createdAt,
+        modelUsed: r.modelUsed,
+      };
+    }
+    return {
+      id: r.id,
+      role: r.role,
+      content: r.content,
+      attachments: r.attachments?.length ? r.attachments : undefined,
+      createdAt: r.createdAt,
+      modelUsed: r.modelUsed,
+    };
+  });
 }
 
 interface UsePersistentChatOptions {
@@ -284,6 +373,7 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
     async (opts: {
       conversationId: string;
       content: string;
+      attachments?: ChatAttachmentMeta[];
       modelUsed?: string | null;
     }) => {
       const r = await ensureRepo();
@@ -292,6 +382,7 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
           conversationId: opts.conversationId,
           role: "assistant",
           content: opts.content,
+          attachments: opts.attachments ?? [],
           modelUsed: opts.modelUsed ?? null,
         });
       } catch (err) {
@@ -301,6 +392,7 @@ export function usePersistentChat({ module, contextId = null, repo: propRepo }: 
             conversationId: opts.conversationId,
             role: "assistant",
             content: opts.content,
+            attachments: opts.attachments ?? [],
             modelUsed: opts.modelUsed ?? null,
           });
         } else {

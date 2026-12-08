@@ -8,6 +8,8 @@ import type { AIToolDefinition, AIToolHandlerResult } from "./ai";
 import { ASSET_CATEGORIES, TRANSACTION_CATEGORIES } from "./finance-catalog";
 import type {
   AccountType,
+  AIPdfAnnotationDraft,
+  AIPdfAnnotationUpdate,
   AssetCategory,
   ClientAIAction,
   TransactionCategory,
@@ -139,6 +141,173 @@ export const STUDY_DATA_TOOLS: AIToolDefinition[] = [
       required: ["subjectIdOrName"],
     },
   },
+  {
+    name: "pdf_add_annotations",
+    description:
+      "Dibuja o añade nuevas anotaciones vectoriales (flechas, rectángulos, elipses, líneas, cuadros de texto o trazos) sobre una página del PDF abierto en coordenadas normalizadas (0..1).",
+    parameters: {
+      type: "object",
+      properties: {
+        pdfId: { type: "string", description: "ID del PDF (opcional si es el activo)." },
+        page: { type: "number", description: "Número de página (1-based)." },
+        annotations: {
+          type: "array",
+          description: "Lista de anotaciones a añadir.",
+          items: {
+            type: "object",
+            properties: {
+              kind: { type: "string", enum: ["shape", "text", "stroke"] },
+              shape: { type: "string", enum: ["line", "arrow", "rect", "ellipse"] },
+              tool: { type: "string", enum: ["pen", "highlighter"] },
+              x1: { type: "number" },
+              y1: { type: "number" },
+              x2: { type: "number" },
+              y2: { type: "number" },
+              x: { type: "number" },
+              y: { type: "number" },
+              width: { type: "number" },
+              text: { type: "string" },
+              color: { type: "string" },
+              size: { type: "number" },
+              fontSize: { type: "number" },
+              bg: { type: "boolean" },
+              fill: { type: "boolean" },
+              opacity: { type: "number" },
+              points: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    x: { type: "number" },
+                    y: { type: "number" },
+                    p: { type: "number" },
+                  },
+                },
+              },
+            },
+            required: ["kind"],
+          },
+        },
+      },
+      required: ["page", "annotations"],
+    },
+  },
+  {
+    name: "pdf_update_annotations",
+    description:
+      "Modifica anotaciones existentes del usuario en el PDF (cambiar color, grosor, texto, mover con dx/dy o ajustar coordenadas) usando sus IDs exactos de <anotaciones_pdf_actual>.",
+    parameters: {
+      type: "object",
+      properties: {
+        pdfId: { type: "string" },
+        page: { type: "number", description: "Número de página (1-based)." },
+        updates: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "ID exacto de la anotación." },
+              color: { type: "string" },
+              size: { type: "number" },
+              fontSize: { type: "number" },
+              text: { type: "string" },
+              bg: { type: "boolean" },
+              fill: { type: "boolean" },
+              dx: { type: "number" },
+              dy: { type: "number" },
+              x: { type: "number" },
+              y: { type: "number" },
+              width: { type: "number" },
+              x1: { type: "number" },
+              y1: { type: "number" },
+              x2: { type: "number" },
+              y2: { type: "number" },
+            },
+            required: ["id"],
+          },
+        },
+      },
+      required: ["page", "updates"],
+    },
+  },
+  {
+    name: "pdf_replace_annotations",
+    description:
+      "Reemplaza trazos a mano alzada o anotaciones existentes del usuario (por ejemplo, convertir un dibujo hecho a mano en formas limpias, flechas, recuadros o cuadros de texto ordenados) en una sola operación con Deshacer.",
+    parameters: {
+      type: "object",
+      properties: {
+        pdfId: { type: "string" },
+        page: { type: "number", description: "Número de página (1-based)." },
+        removeIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "IDs de anotaciones del usuario a sustituir.",
+        },
+        add: {
+          type: "array",
+          description: "Nuevas anotaciones limpias a insertar.",
+          items: {
+            type: "object",
+            properties: {
+              kind: { type: "string", enum: ["shape", "text", "stroke"] },
+              shape: { type: "string", enum: ["line", "arrow", "rect", "ellipse"] },
+              tool: { type: "string", enum: ["pen", "highlighter"] },
+              x1: { type: "number" },
+              y1: { type: "number" },
+              x2: { type: "number" },
+              y2: { type: "number" },
+              x: { type: "number" },
+              y: { type: "number" },
+              width: { type: "number" },
+              text: { type: "string" },
+              color: { type: "string" },
+              size: { type: "number" },
+              fontSize: { type: "number" },
+              bg: { type: "boolean" },
+              fill: { type: "boolean" },
+              opacity: { type: "number" },
+              points: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    x: { type: "number" },
+                    y: { type: "number" },
+                    p: { type: "number" },
+                  },
+                },
+              },
+            },
+            required: ["kind"],
+          },
+        },
+      },
+      required: ["page", "removeIds", "add"],
+    },
+  },
+  {
+    name: "pdf_delete_annotations",
+    description:
+      "Solicita confirmación al usuario para borrar anotaciones o limpiar los dibujos de una página del PDF. Nunca borra sin confirmación.",
+    parameters: {
+      type: "object",
+      properties: {
+        pdfId: { type: "string" },
+        page: { type: "number", description: "Número de página (1-based)." },
+        ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "IDs concretos a borrar.",
+        },
+        clearPage: {
+          type: "boolean",
+          description: "true para borrar todas las anotaciones de esa página.",
+        },
+      },
+      required: ["page"],
+    },
+  },
 ];
 
 export function tryHandleStudyDataTool(
@@ -249,6 +418,96 @@ export function tryHandleStudyDataTool(
         summary: `Eliminar asignatura "${target}" y todo su contenido`,
         kind: "study.delete_subject",
         payload: { subjectIdOrName: target },
+      };
+      break;
+    }
+    case "pdf_add_annotations": {
+      const page = typeof args.page === "number" && Number.isFinite(args.page) ? Math.max(1, Math.round(args.page)) : 1;
+      const annotations = Array.isArray(args.annotations) ? (args.annotations as AIPdfAnnotationDraft[]) : [];
+      if (annotations.length === 0) {
+        return { result: { error: "Indica al menos una anotación en 'annotations'." } };
+      }
+      clientAction = {
+        id: actionId(),
+        domain: "study",
+        mode: "auto",
+        summary: `Añadir ${annotations.length} ${annotations.length === 1 ? "anotación" : "anotaciones"} en pág. ${page}`,
+        kind: "study.pdf_add_annotations",
+        payload: {
+          pdfId: str("pdfId") || undefined,
+          page,
+          annotations,
+        },
+      };
+      break;
+    }
+    case "pdf_update_annotations": {
+      const page = typeof args.page === "number" && Number.isFinite(args.page) ? Math.max(1, Math.round(args.page)) : 1;
+      const updates = Array.isArray(args.updates) ? (args.updates as AIPdfAnnotationUpdate[]) : [];
+      if (updates.length === 0) {
+        return { result: { error: "Indica al menos una actualización en 'updates'." } };
+      }
+      clientAction = {
+        id: actionId(),
+        domain: "study",
+        mode: "auto",
+        summary: `Editar ${updates.length} ${updates.length === 1 ? "anotación" : "anotaciones"} en pág. ${page}`,
+        kind: "study.pdf_update_annotations",
+        payload: {
+          pdfId: str("pdfId") || undefined,
+          page,
+          updates,
+        },
+      };
+      break;
+    }
+    case "pdf_replace_annotations": {
+      const page = typeof args.page === "number" && Number.isFinite(args.page) ? Math.max(1, Math.round(args.page)) : 1;
+      const removeIds = Array.isArray(args.removeIds)
+        ? args.removeIds.filter((v): v is string => typeof v === "string")
+        : [];
+      const add = Array.isArray(args.add) ? (args.add as AIPdfAnnotationDraft[]) : [];
+      if (removeIds.length === 0 && add.length === 0) {
+        return { result: { error: "Indica removeIds o nuevas anotaciones en add." } };
+      }
+      clientAction = {
+        id: actionId(),
+        domain: "study",
+        mode: "auto",
+        summary: `Pasar a limpio / editar anotaciones de pág. ${page}`,
+        kind: "study.pdf_replace_annotations",
+        payload: {
+          pdfId: str("pdfId") || undefined,
+          page,
+          removeIds,
+          add,
+        },
+      };
+      break;
+    }
+    case "pdf_delete_annotations": {
+      const page = typeof args.page === "number" && Number.isFinite(args.page) ? Math.max(1, Math.round(args.page)) : 1;
+      const ids = Array.isArray(args.ids)
+        ? args.ids.filter((v): v is string => typeof v === "string")
+        : undefined;
+      const clearPage = Boolean(args.clearPage);
+      if (!clearPage && (!ids || ids.length === 0)) {
+        return { result: { error: "Indica ids a eliminar o clearPage=true." } };
+      }
+      clientAction = {
+        id: actionId(),
+        domain: "study",
+        mode: "confirm",
+        summary: clearPage
+          ? `Borrar todas las anotaciones de la página ${page}`
+          : `Borrar ${ids!.length} ${ids!.length === 1 ? "anotación" : "anotaciones"} de la página ${page}`,
+        kind: "study.pdf_delete_annotations",
+        payload: {
+          pdfId: str("pdfId") || undefined,
+          page,
+          ids,
+          clearPage,
+        },
       };
       break;
     }

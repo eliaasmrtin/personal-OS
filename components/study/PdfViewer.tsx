@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from "pdfjs-dist";
 import {
   ArrowLeft,
@@ -24,6 +24,7 @@ import {
   Pen,
   PenTool,
   Redo2,
+  Sparkles,
   Square,
   Trash2,
   Type,
@@ -37,22 +38,41 @@ import {
   exportAnnotatedPdf,
   HIGHLIGHTER_COLORS,
   loadPdfAnnotations,
+  mutatePdfAnnotationsPages,
   PEN_COLORS,
+  renderAnnotationsToCanvas,
   savePdfAnnotations,
+  summarizePageAnnotations,
   type PdfAnnotation,
+  type PdfAnnotationActionPayload,
   type PdfAnnotationsDoc,
   type PdfTool,
 } from "@/lib/pdf-annotations";
 import type { Repository } from "@/lib/storage";
-import type { PdfDocument } from "@/lib/types";
+import type { PdfAnnotationsContext, PdfDocument } from "@/lib/types";
 import { cn, downloadBlob, formatBytes, nowIso } from "@/lib/utils";
 import { PdfAnnotatedPage } from "./PdfAnnotatedPage";
+
+export interface PdfViewerHandle {
+  getPdfId: () => string;
+  getCurrentPage: () => number;
+  getAnnotationsContext: () => PdfAnnotationsContext;
+  captureCurrentPageImage: () => Promise<{
+    pageNumber: number;
+    base64: string;
+    mimeType: "image/jpeg";
+  } | null>;
+  applyAiAnnotationAction: (
+    action: PdfAnnotationActionPayload,
+  ) => Promise<{ detail: string; undo?: () => Promise<void> }>;
+}
 
 interface PdfViewerProps {
   repo: Repository;
   pdf: PdfDocument;
   onClose: () => void;
   onAskAi: (pdf: PdfDocument) => void;
+  onEditWithAi?: (pdf: PdfDocument) => void;
   onGenerateFlashcards?: (pdf: PdfDocument) => void;
 }
 
@@ -77,11 +97,22 @@ const PEN_PRESETS = [2, 3.5, 6] as const;
 const HIGHLIGHTER_PRESETS = [14, 22, 32] as const;
 const TEXT_FONT_PRESETS = [14, 18, 24] as const;
 
-export function PdfViewer(props: PdfViewerProps) {
-  return <PdfViewerInner key={props.pdf.id} {...props} />;
-}
+export const PdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(function PdfViewer(
+  props,
+  ref,
+) {
+  return <PdfViewerInner key={props.pdf.id} {...props} forwardedRef={ref} />;
+});
 
-function PdfViewerInner({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: PdfViewerProps) {
+function PdfViewerInner({
+  repo,
+  pdf,
+  onClose,
+  onAskAi,
+  onEditWithAi,
+  onGenerateFlashcards,
+  forwardedRef,
+}: PdfViewerProps & { forwardedRef: React.ForwardedRef<PdfViewerHandle> }) {
   const [blob, setBlob] = useState<Blob | null>(null);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -412,14 +443,133 @@ function PdfViewerInner({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: P
     if (bestRatio > 0) setCurrentPage(bestPage);
   }, []);
 
-  function scrollToPage(pageNumber: number) {
-    const clamped = Math.max(1, Math.min(numPages || 1, pageNumber));
-    setCurrentPage(clamped);
-    const el = pageRefs.current.get(clamped);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  }
+  const scrollToPage = useCallback(
+    (pageNumber: number) => {
+      const clamped = Math.max(1, Math.min(numPages || 1, pageNumber));
+      setCurrentPage(clamped);
+      const el = pageRefs.current.get(clamped);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+    [numPages],
+  );
+
+  useImperativeHandle(
+    forwardedRef,
+    () => ({
+      getPdfId: () => pdf.id,
+      getCurrentPage: () => currentPage,
+      getAnnotationsContext: (): PdfAnnotationsContext => {
+        const pages = latestAnnDocRef.current.pages;
+        const currentList = pages[String(currentPage)] ?? [];
+        const pagesWithAnnotations = Object.entries(pages)
+          .filter(([, list]) => list.length > 0)
+          .map(([k, list]) => ({ page: Number(k), count: list.length }))
+          .filter((entry) => Number.isFinite(entry.page))
+          .sort((a, b) => a.page - b.page);
+
+        return {
+          pdfId: pdf.id,
+          pdfName: pdf.name,
+          currentPage,
+          totalPages: numPages || 1,
+          currentPageAnnotations: summarizePageAnnotations(currentList),
+          pagesWithAnnotations,
+        };
+      },
+      captureCurrentPageImage: async () => {
+        if (!pdfDoc) return null;
+        const pageNum = Math.max(1, Math.min(numPages || 1, currentPage));
+        const pageEl = pageRefs.current.get(pageNum);
+        const anns = latestAnnDocRef.current.pages[String(pageNum)] ?? [];
+
+        try {
+          // 1. Intentar componer directamente desde los canvas ya renderizados en pantalla (cero conflictos con pdfjs)
+          if (pageEl) {
+            const canvases = pageEl.querySelectorAll("canvas");
+            const pdfCanvas = canvases[0];
+            const annCanvas = canvases[1];
+            if (pdfCanvas && annCanvas && pdfCanvas.width > 0 && annCanvas.width > 0) {
+              const annRect = annCanvas.getBoundingClientRect();
+              const pdfRect = pdfCanvas.getBoundingClientRect();
+              const srcW = Math.max(1, annRect.width);
+              const srcH = Math.max(1, annRect.height);
+              const maxSide = 1400;
+              const ratio = Math.min(1, maxSide / Math.max(srcW, srcH));
+              const outW = Math.max(1, Math.round(srcW * ratio));
+              const outH = Math.max(1, Math.round(srcH * ratio));
+
+              const outCanvas = document.createElement("canvas");
+              outCanvas.width = outW;
+              outCanvas.height = outH;
+              const ctx = outCanvas.getContext("2d");
+              if (ctx) {
+                ctx.fillStyle = "#18181c";
+                ctx.fillRect(0, 0, outW, outH);
+                const pdfX = (pdfRect.left - annRect.left) * ratio;
+                const pdfY = (pdfRect.top - annRect.top) * ratio;
+                const pdfW = pdfRect.width * ratio;
+                const pdfH = pdfRect.height * ratio;
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(pdfX, pdfY, pdfW, pdfH);
+                ctx.drawImage(pdfCanvas, pdfX, pdfY, pdfW, pdfH);
+                ctx.drawImage(annCanvas, 0, 0, outW, outH);
+                const dataUrl = outCanvas.toDataURL("image/jpeg", 0.85);
+                const base64 = dataUrl.split(",")[1] ?? "";
+                if (base64) {
+                  return { pageNumber: pageNum, base64, mimeType: "image/jpeg" };
+                }
+              }
+            }
+          }
+
+          // 2. Fallback offscreen si la página aún no estaba pintada en DOM
+          const page = await pdfDoc.getPage(pageNum);
+          const unitVp = page.getViewport({ scale: 1 });
+          const renderScale = Math.min(2, 1300 / Math.max(unitVp.width, unitVp.height));
+          const vp = page.getViewport({ scale: renderScale });
+
+          const offscreen = document.createElement("canvas");
+          offscreen.width = Math.max(1, Math.round(vp.width));
+          offscreen.height = Math.max(1, Math.round(vp.height));
+          const ctx = offscreen.getContext("2d");
+          if (!ctx) return null;
+
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, offscreen.width, offscreen.height);
+          await page.render({ canvasContext: ctx, viewport: vp, canvas: offscreen }).promise;
+          if (anns.length > 0) {
+            renderAnnotationsToCanvas(ctx, anns, offscreen.width, offscreen.height);
+          }
+          const dataUrl = offscreen.toDataURL("image/jpeg", 0.85);
+          const base64 = dataUrl.split(",")[1] ?? "";
+          if (!base64) return null;
+          return { pageNumber: pageNum, base64, mimeType: "image/jpeg" };
+        } catch {
+          return null;
+        }
+      },
+      applyAiAnnotationAction: async (action) => {
+        const prevSnapshot = latestAnnDocRef.current.pages;
+        const result = mutatePdfAnnotationsPages(prevSnapshot, action);
+        if (!result.changed) {
+          return { detail: result.detail };
+        }
+        applyPagesMutation(() => result.nextPages);
+        if (action.payload.page && action.payload.page !== currentPage) {
+          scrollToPage(action.payload.page);
+        }
+        return {
+          detail: result.detail,
+          undo: async () => {
+            applyPagesMutation(() => prevSnapshot);
+          },
+        };
+      },
+    }),
+    [pdf.id, pdf.name, currentPage, numPages, pdfDoc, applyPagesMutation, scrollToPage],
+  );
 
   async function handleDownloadPdf() {
     if (!blob) return;
@@ -508,6 +658,16 @@ function PdfViewerInner({ repo, pdf, onClose, onAskAi, onGenerateFlashcards }: P
               <span className="sm:hidden">IA Cards</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => (onEditWithAi ? onEditWithAi(pdf) : onAskAi(pdf))}
+            title="La IA ve lo que has pintado en la página actual y puede editarlo o mejorarlo"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sys-purple/14 hover:bg-sys-purple/22 border border-sys-purple/30 px-3 py-1.5 text-[12px] font-medium text-label transition-colors"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-sys-purple" />
+            <span className="hidden sm:inline">Editar con IA</span>
+            <span className="sm:hidden">IA Dibujo</span>
+          </button>
           <button
             type="button"
             onClick={() => onAskAi(pdf)}

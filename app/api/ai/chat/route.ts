@@ -10,6 +10,10 @@ import {
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import {
+  MEDIA_TOOL_DEFINITIONS,
+  tryHandleMediaTool,
+} from "@/lib/ai-media-tools";
+import {
   MARKET_LOOKUP_TOOL_DEFINITION,
   tryHandleWebTool,
   WEB_TOOL_DEFINITIONS,
@@ -104,7 +108,11 @@ export async function POST(req: Request) {
     contextBlocks.push(memoryBlock);
   }
 
-  const tools = [...WEB_TOOL_DEFINITIONS, MARKET_LOOKUP_TOOL_DEFINITION];
+  const tools = [
+    ...WEB_TOOL_DEFINITIONS,
+    ...MEDIA_TOOL_DEFINITIONS,
+    MARKET_LOOKUP_TOOL_DEFINITION,
+  ];
 
   try {
     checkAndConsumeAIQuota();
@@ -135,6 +143,8 @@ export async function POST(req: Request) {
       onToolCall: async (call) => {
         const webRes = await tryHandleWebTool(call.name, call.arguments);
         if (webRes) return webRes;
+        const mediaRes = await tryHandleMediaTool(call.name, call.arguments);
+        if (mediaRes) return mediaRes;
         return { result: { error: `Herramienta desconocida: ${call.name}` } };
       },
       signal: req.signal,

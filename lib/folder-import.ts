@@ -1,6 +1,6 @@
 /**
  * Utilidades para importar carpetas completas (desde `<input webkitdirectory>` o drag & drop)
- * manteniendo la jerarquía de subcarpetas y convirtiendo `.md`/`.txt` a apuntes y `.pdf` a PDFs.
+ * manteniendo la jerarquía de subcarpetas y convirtiendo `.docx`/`.rtf`/`.md`/`.txt` a apuntes y `.pdf` a PDFs.
  */
 
 export interface ImportedFileEntry {
@@ -115,7 +115,7 @@ export async function extractEntriesFromDataTransfer(
   };
 }
 
-/** Clasifica un archivo importado en Apunte (.md/.txt), PDF (.pdf) u omitido. */
+/** Clasifica un archivo importado en Apunte/Word (.docx/.rtf/.md/.txt), PDF (.pdf) u omitido. */
 export function classifyImportedEntry(entry: ImportedFileEntry): ClassifiedImport {
   const segments = entry.relativePath.split("/").filter(Boolean);
   if (segments.length === 0 || isHiddenOrIgnored(segments)) {
@@ -131,13 +131,22 @@ export function classifyImportedEntry(entry: ImportedFileEntry): ClassifiedImpor
   }
 
   if (
+    lower.endsWith(".docx") ||
+    lower.endsWith(".doc") ||
+    lower.endsWith(".rtf") ||
     lower.endsWith(".md") ||
     lower.endsWith(".markdown") ||
     lower.endsWith(".txt") ||
+    lower.endsWith(".html") ||
+    lower.endsWith(".htm") ||
+    entry.file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    entry.file.type === "application/msword" ||
+    entry.file.type === "application/rtf" ||
+    entry.file.type === "text/rtf" ||
     entry.file.type === "text/markdown" ||
     entry.file.type === "text/plain"
   ) {
-    const title = fileName.replace(/\.(md|markdown|txt)$/i, "").trim() || fileName;
+    const title = fileName.replace(/\.(docx|doc|rtf|md|markdown|txt|html|htm)$/i, "").trim() || fileName;
     return { kind: "note", folderSegments, title, file: entry.file };
   }
 

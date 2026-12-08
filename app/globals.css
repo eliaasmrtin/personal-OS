@@ -251,7 +251,12 @@ body {
 .md th { background: rgb(255 255 255 / 0.04); font-weight: 600; color: rgb(255 255 255 / 0.9); }
 .md tr:last-child td { border-bottom: 0; }
 
-.md img { max-width: 100%; border-radius: 0.75rem; }
+.md img {
+  max-width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  margin: 0.75em 0;
+}
 
 /* KaTeX */
 .md .katex { font-size: 1.08em; color: rgb(255 255 255 / 0.95); }
@@ -281,6 +286,21 @@ body {
   line-height: 1.75;
   tab-size: 2;
   caret-color: var(--color-accent);
+}
+
+/* Hoja visual estilo Word */
+.word-sheet {
+  caret-color: var(--color-accent);
+}
+.word-sheet table {
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+}
+.word-sheet th,
+.word-sheet td {
+  border: 1px solid rgb(255 255 255 / 0.14);
+  min-width: 72px;
 }
 
 @media (max-width: 767px) {

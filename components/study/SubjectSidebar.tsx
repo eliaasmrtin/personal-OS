@@ -57,6 +57,7 @@ interface SubjectSidebarProps {
   onImportFolder: (entries: ImportedFileEntry[], targetParentId: string | null) => Promise<void>;
   onSelectNote: (noteId: string) => void;
   onCreateNote: (folderId?: string | null) => void;
+  onCreateWordDoc?: (folderId?: string | null) => void;
   onDeleteNote: (note: Note) => void;
   onSelectPdf: (pdfId: string) => void;
   onUploadPdfs: (files: FileList | File[], folderId?: string | null) => void;
@@ -97,6 +98,7 @@ export function SubjectSidebar({
   onImportFolder,
   onSelectNote,
   onCreateNote,
+  onCreateWordDoc,
   onDeleteNote,
   onSelectPdf,
   onUploadPdfs,
@@ -677,7 +679,7 @@ export function SubjectSidebar({
                   setExpandedIds((prev) => new Set(prev).add(folder.id));
                   folderPdfInputRef.current?.click();
                 }}
-                title="Subir PDF o .md en esta carpeta"
+                title="Subir PDF, Word (.docx) o .md/.txt en esta carpeta"
                 className="p-1 rounded text-label-3 hover:text-label hover:bg-white/[0.08]"
               >
                 <FileUp className="w-3 h-3" />
@@ -751,7 +753,7 @@ export function SubjectSidebar({
             {folderPdfs.map((p) => renderPdfRow(p))}
             {count === 0 && (
               <div className="px-2 py-1 text-[11px] text-label-3 italic">
-                Carpeta vacía · suelta aquí .md o PDFs
+                Carpeta vacía · suelta aquí Word, .md o PDFs
               </div>
             )}
           </div>
@@ -890,11 +892,11 @@ export function SubjectSidebar({
         }}
       />
 
-      {/* Input oculto para subir PDFs o archivos .md dentro de una carpeta específica */}
+      {/* Input oculto para subir PDFs, Word o archivos .md/.txt dentro de una carpeta específica */}
       <input
         ref={folderPdfInputRef}
         type="file"
-        accept="application/pdf,.pdf,.md,.markdown,text/markdown,.txt,text/plain"
+        accept="application/pdf,.pdf,.docx,.doc,.rtf,.md,.markdown,text/markdown,.txt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/rtf,text/rtf"
         multiple
         className="hidden"
         onChange={(e) => {
@@ -913,11 +915,11 @@ export function SubjectSidebar({
         }}
       />
 
-      {/* Input oculto para importar archivos .md/.txt directamente a la raíz */}
+      {/* Input oculto para importar archivos Word / .md / .txt directamente a la raíz */}
       <input
         ref={mdFileInputRef}
         type="file"
-        accept=".md,.markdown,text/markdown,.txt,text/plain"
+        accept=".docx,.doc,.rtf,.md,.markdown,text/markdown,.txt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/rtf,text/rtf"
         multiple
         className="hidden"
         onChange={(e) => {
@@ -997,7 +999,7 @@ export function SubjectSidebar({
                       type="button"
                       onClick={() => openFolderImportPicker(null)}
                       disabled={Boolean(importingFolder)}
-                      title="Importar carpeta del ordenador (.md, .txt, .pdf)"
+                      title="Importar carpeta del ordenador (.docx, .md, .txt, .pdf)"
                       className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
                     >
                       <FolderUp className="w-3.5 h-3.5 text-accent" />
@@ -1067,26 +1069,37 @@ export function SubjectSidebar({
               <div className="flex items-center justify-between mb-1.5 px-1">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-label-3">
                   <StickyNote className="w-3 h-3" />
-                  Apuntes ({hasQuery ? filteredNotes.length : rootNotes.length})
+                  Documentos ({hasQuery ? filteredNotes.length : rootNotes.length})
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-0.5">
                   <button
                     type="button"
                     onClick={() => mdFileInputRef.current?.click()}
                     disabled={Boolean(importingFolder)}
-                    title="Importar archivos Markdown (.md, .markdown, .txt)"
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
+                    title="Importar archivos Word (.docx), texto (.txt, .rtf) o Markdown (.md)"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
                   >
-                    <FileUp className="w-3.5 h-3.5 text-accent" />
-                    <span>.md</span>
+                    <FileUp className="w-3 h-3 text-accent" />
+                    <span>Subir</span>
                   </button>
+                  {onCreateWordDoc && (
+                    <button
+                      type="button"
+                      onClick={() => onCreateWordDoc(null)}
+                      title="Nuevo documento tipo Word (editor visual)"
+                      className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
+                    >
+                      <FileText className="w-3 h-3 text-accent" />
+                      <span>Word</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onCreateNote(null)}
-                    title="Nuevo apunte"
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
+                    title="Nuevo apunte Markdown"
+                    className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-label-2 hover:text-label hover:bg-white/[0.06] transition-colors"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3 h-3" />
                     <span>Apunte</span>
                   </button>
                 </div>
@@ -1103,8 +1116,8 @@ export function SubjectSidebar({
                     className="w-full rounded-xl border border-dashed border-white/[0.1] hover:border-white/[0.2] py-3 px-2 text-center text-[12px] text-label-3 hover:text-label-2 disabled:opacity-50 transition-colors"
                   >
                     {folders.length > 0
-                      ? "Importar o arrastrar .md aquí"
-                      : "Arrastra o importa archivos .md aquí"}
+                      ? "Importar o arrastrar Word, .txt o .md"
+                      : "Arrastra o importa Word (.docx), .txt o .md"}
                   </button>
                 )
               ) : (

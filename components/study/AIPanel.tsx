@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
-import { AIMessageExtras } from "@/components/ui/AIMessageExtras";
+import { AIPanelExpandButton, AIMessageExtras } from "@/components/ui/AIMessageExtras";
 import { ChatComposer } from "@/components/ui/ChatComposer";
 import { ChatHistoryBar } from "@/components/ui/ChatHistoryBar";
 import { ChatMessageAttachments } from "@/components/ui/ChatMessageAttachments";
@@ -26,17 +26,19 @@ import { MAX_AI_PDF_BYTES, type Repository } from "@/lib/storage";
 import { QUICK_ACTIONS } from "@/lib/study-prompts";
 import type {
   AIIncomingAttachment,
+  AIMediaItem,
   AISource,
   ChatActionItem,
   ChatAttachmentMeta,
   ChatMessage,
   ClientAIAction,
   Note,
+  PdfAnnotationsContext,
   PdfDocument,
   StudyAction,
   StudyRequestBody,
 } from "@/lib/types";
-import { usePersistentChat } from "@/lib/use-persistent-chat";
+import { mediaItemsToAttachments, usePersistentChat } from "@/lib/use-persistent-chat";
 import { blobToBase64, cn, formatBytes, uid } from "@/lib/utils";
 
 export interface ExecutedActionResult {
@@ -55,10 +57,17 @@ interface AIPanelProps {
   pdfs: PdfDocument[];
   selectedPdfId: string | null;
   onSelectPdfId: (id: string | null) => void;
+  hasActivePdfVisual?: boolean;
+  getActivePdfVisualContext?: () => Promise<{
+    annotationsContext: PdfAnnotationsContext;
+    pageImage: { pageNumber: number; base64: string; mimeType: "image/jpeg" } | null;
+  } | null>;
   selection: string;
   onClearSelection: () => void;
   onAppendToNote: (markdown: string) => void;
   onExecuteAction: (action: ClientAIAction) => Promise<ExecutedActionResult>;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   onClose?: () => void;
 }
 
@@ -90,10 +99,14 @@ export function AIPanel({
   pdfs,
   selectedPdfId,
   onSelectPdfId,
+  hasActivePdfVisual = false,
+  getActivePdfVisualContext,
   selection,
   onClearSelection,
   onAppendToNote,
   onExecuteAction,
+  expanded = false,
+  onToggleExpand,
   onClose,
 }: AIPanelProps) {
   const {
@@ -295,20 +308,45 @@ export function AIPanel({
         // continuar aunque falle persistencia local/remota
       }
 
+      let pdfAnnotationsContext: PdfAnnotationsContext | null = null;
+      let visualPageImage: { pageNumber: number; base64: string; mimeType: "image/jpeg" } | null = null;
+      if (selectedPdf && getActivePdfVisualContext) {
+        const visualCtx = await getActivePdfVisualContext().catch(() => null);
+        if (visualCtx) {
+          pdfAnnotationsContext = visualCtx.annotationsContext;
+          visualPageImage = visualCtx.pageImage;
+        }
+      }
+
       let pdfPayload: StudyRequestBody["pdf"] = null;
       if (selectedPdf) {
         if (selectedPdf.size > MAX_AI_PDF_BYTES) {
-          throw new Error(
-            `"${selectedPdf.name}" (${formatBytes(selectedPdf.size)}) supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel). El PDF sigue disponible en el visor; puedes copiar fragmentos al chat o al apunte.`,
-          );
+          if (!visualPageImage) {
+            throw new Error(
+              `"${selectedPdf.name}" (${formatBytes(selectedPdf.size)}) supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel). Ábrelo en el visor para analizar la página visible o copia fragmentos al chat.`,
+            );
+          }
+        } else {
+          const blob = await repo.getPdfBlob(selectedPdf);
+          if (blob.size > MAX_AI_PDF_BYTES) {
+            if (!visualPageImage) {
+              throw new Error(
+                `"${selectedPdf.name}" (${formatBytes(blob.size)}) supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel).`,
+              );
+            }
+          } else {
+            pdfPayload = { name: selectedPdf.name, base64: await blobToBase64(blob) };
+          }
         }
-        const blob = await repo.getPdfBlob(selectedPdf);
-        if (blob.size > MAX_AI_PDF_BYTES) {
-          throw new Error(
-            `"${selectedPdf.name}" (${formatBytes(blob.size)}) supera el límite de 3 MB para análisis directo en servidor (límite de 4,5 MB en Vercel).`,
-          );
-        }
-        pdfPayload = { name: selectedPdf.name, base64: await blobToBase64(blob) };
+      }
+
+      if (visualPageImage) {
+        incomingAttachments.push({
+          kind: "image",
+          name: `pagina_${visualPageImage.pageNumber}_anotada.jpg`,
+          mimeType: visualPageImage.mimeType,
+          base64: visualPageImage.base64,
+        });
       }
 
       const { headers, memories } = await getAIRequestContext();
@@ -332,6 +370,7 @@ export function AIPanel({
             ? { title: note.title, content: note.content }
             : null,
         pdf: pdfPayload,
+        pdfAnnotationsContext,
         attachments: incomingAttachments.length > 0 ? incomingAttachments : undefined,
       };
 
@@ -353,6 +392,7 @@ export function AIPanel({
       }
 
       let streamErr: string | null = null;
+      const collectedMedia: AIMediaItem[] = [];
       const finalText = await consumeAIStream(res, {
         onText: (fullText) => {
           const { cleanText } = parseMemoryTags(fullText);
@@ -376,6 +416,13 @@ export function AIPanel({
         onSources: (sources: AISource[]) => {
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, sources } : m)),
+          );
+        },
+        onMedia: (media: AIMediaItem[]) => {
+          collectedMedia.push(...media);
+          const snapshot = [...collectedMedia];
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, media: snapshot } : m)),
           );
         },
         onAction: (action: ClientAIAction) => {
@@ -416,7 +463,7 @@ export function AIPanel({
       if (!parsed.cleanText.trim()) {
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId && !(m.actions?.length)
+            m.id === assistantId && !(m.actions?.length) && !(m.media?.length)
               ? { ...m, content: "_Sin respuesta del modelo._", statusLabel: undefined }
               : { ...m, statusLabel: undefined },
           ),
@@ -427,6 +474,8 @@ export function AIPanel({
         await persistAssistantReply({
           conversationId: activeConvId,
           content: assistantReply,
+          attachments:
+            collectedMedia.length > 0 ? mediaItemsToAttachments(collectedMedia) : undefined,
           modelUsed: resolvedModelUsed,
         }).catch(() => undefined);
       }
@@ -512,6 +561,13 @@ export function AIPanel({
                 }
               }}
             />
+            {onToggleExpand && (
+              <AIPanelExpandButton
+                expanded={expanded}
+                onToggle={onToggleExpand}
+                restoreLabel="Estudio"
+              />
+            )}
             {onClose && (
               <button
                 type="button"
@@ -629,6 +685,15 @@ export function AIPanel({
               ))}
             </select>
           </div>
+          {hasActivePdfVisual && selectedPdf && (
+            <span
+              title="La IA recibe la página actual con tus dibujos y puede editarlos"
+              className="inline-flex items-center gap-1 rounded-md bg-sys-purple/12 border border-sys-purple/25 px-2 py-0.5 text-[10.5px] font-medium text-label-2"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-sys-purple" />
+              <span>Trazos visibles para IA</span>
+            </span>
+          )}
         </div>
 
         {selection && (
@@ -674,7 +739,13 @@ export function AIPanel({
       </div>
 
       {/* Historial de consulta */}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
+        <div
+          className={cn(
+            messages.length === 0 ? "h-full" : "space-y-3",
+            expanded && "max-w-4xl mx-auto w-full py-2",
+          )}
+        >
         {messages.length === 0 ? (
           <div className="h-full flex items-center justify-center text-center px-5 py-8">
             <p className="text-[12.5px] text-label-3 leading-relaxed">
@@ -740,6 +811,7 @@ export function AIPanel({
                       isStreaming={isLastAssistant}
                       actions={msg.actions}
                       sources={msg.sources}
+                      media={msg.media}
                       savedMemories={msg.savedMemories}
                       modelMeta={msg.modelMeta}
                       onUndoAction={(aid) => void handleUndoAction(msg.id, aid)}
@@ -749,6 +821,14 @@ export function AIPanel({
                           ...item,
                           status: "cancelled",
                         }))
+                      }
+                      onInsertMediaToNote={
+                        note
+                          ? (item) => {
+                              const label = (item.caption || item.alt || "Imagen").replace(/[\[\]]/g, "");
+                              onAppendToNote(`![${label}](${item.url})`);
+                            }
+                          : undefined
                       }
                     />
 
@@ -797,22 +877,25 @@ export function AIPanel({
             );
           })
         )}
+        </div>
       </div>
 
       {/* Entrada de consulta */}
       <div className="p-3 border-t border-white/[0.06]">
-        <ChatComposer
-          value={input}
-          onChange={setInput}
-          drafts={drafts}
-          onDraftsChange={setDrafts}
-          onSend={() => void sendMessage(input)}
-          onStop={handleStop}
-          streaming={streaming}
-          error={attachError}
-          onError={setAttachError}
-          placeholder="Consulta, adjunta imágenes/PDFs o pide editar apuntes…"
-        />
+        <div className={cn(expanded && "max-w-4xl mx-auto w-full")}>
+          <ChatComposer
+            value={input}
+            onChange={setInput}
+            drafts={drafts}
+            onDraftsChange={setDrafts}
+            onSend={() => void sendMessage(input)}
+            onStop={handleStop}
+            streaming={streaming}
+            error={attachError}
+            onError={setAttachError}
+            placeholder="Consulta, adjunta imágenes/PDFs/Word o pide editar apuntes…"
+          />
+        </div>
       </div>
     </div>
   );

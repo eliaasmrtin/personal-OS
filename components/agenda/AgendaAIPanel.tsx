@@ -9,7 +9,7 @@ import {
   PanelRightClose,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
-import { AIMessageExtras } from "@/components/ui/AIMessageExtras";
+import { AIPanelExpandButton, AIMessageExtras } from "@/components/ui/AIMessageExtras";
 import { ChatComposer } from "@/components/ui/ChatComposer";
 import { ChatHistoryBar } from "@/components/ui/ChatHistoryBar";
 import { ChatMessageAttachments } from "@/components/ui/ChatMessageAttachments";
@@ -21,6 +21,7 @@ import { parseMemoryTags } from "@/lib/ai-memory";
 import { useAIPreferences } from "@/lib/ai-preferences";
 import type {
   AIIncomingAttachment,
+  AIMediaItem,
   AISource,
   CalendarEventItem,
   ChatActionItem,
@@ -31,7 +32,7 @@ import type {
   WorkspaceAIRequestBody,
   WorkspaceQuickAction,
 } from "@/lib/types";
-import { usePersistentChat } from "@/lib/use-persistent-chat";
+import { mediaItemsToAttachments, usePersistentChat } from "@/lib/use-persistent-chat";
 import { cn, uid } from "@/lib/utils";
 
 export interface WorkspaceActionResult {
@@ -44,6 +45,8 @@ interface AgendaAIPanelProps {
   emails: EmailMessageItem[];
   focusedEmail: EmailMessageItem | null;
   onExecuteAction: (action: ClientAIAction) => Promise<WorkspaceActionResult>;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   onClose?: () => void;
 }
 
@@ -52,6 +55,8 @@ export function AgendaAIPanel({
   emails,
   focusedEmail,
   onExecuteAction,
+  expanded = false,
+  onToggleExpand,
   onClose,
 }: AgendaAIPanelProps) {
   const {
@@ -283,6 +288,7 @@ export function AgendaAIPanel({
       }
 
       let streamErr: string | null = null;
+      const collectedMedia: AIMediaItem[] = [];
       const finalText = await consumeAIStream(res, {
         onText: (fullText) => {
           const { cleanText } = parseMemoryTags(fullText);
@@ -306,6 +312,13 @@ export function AgendaAIPanel({
         onSources: (sources: AISource[]) => {
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, sources } : m)),
+          );
+        },
+        onMedia: (media: AIMediaItem[]) => {
+          collectedMedia.push(...media);
+          const snapshot = [...collectedMedia];
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, media: snapshot } : m)),
           );
         },
         onAction: (action: ClientAIAction) => {
@@ -344,7 +357,7 @@ export function AgendaAIPanel({
       if (!parsed.cleanText.trim()) {
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId && !(m.actions?.length)
+            m.id === assistantId && !(m.actions?.length) && !(m.media?.length)
               ? { ...m, content: "_Sin respuesta del modelo._", statusLabel: undefined }
               : { ...m, statusLabel: undefined },
           ),
@@ -355,6 +368,8 @@ export function AgendaAIPanel({
         await persistAssistantReply({
           conversationId: activeConvId,
           content: assistantReply,
+          attachments:
+            collectedMedia.length > 0 ? mediaItemsToAttachments(collectedMedia) : undefined,
           modelUsed: resolvedModelUsed,
         }).catch(() => undefined);
       }
@@ -436,6 +451,13 @@ export function AgendaAIPanel({
                 }
               }}
             />
+            {onToggleExpand && (
+              <AIPanelExpandButton
+                expanded={expanded}
+                onToggle={onToggleExpand}
+                restoreLabel="Agenda"
+              />
+            )}
             {onClose && (
               <button
                 type="button"
@@ -495,7 +517,13 @@ export function AgendaAIPanel({
       </div>
 
       {/* Conversación */}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
+        <div
+          className={cn(
+            messages.length === 0 ? "h-full" : "space-y-3",
+            expanded && "max-w-4xl mx-auto w-full py-2",
+          )}
+        >
         {messages.length === 0 ? (
           <div className="h-full flex items-center justify-center text-center px-5 py-8">
             <p className="text-[12.5px] text-label-3 leading-relaxed">
@@ -558,6 +586,7 @@ export function AgendaAIPanel({
                       isStreaming={isLastAssistant}
                       actions={msg.actions}
                       sources={msg.sources}
+                      media={msg.media}
                       savedMemories={msg.savedMemories}
                       modelMeta={msg.modelMeta}
                       onUndoAction={(actionId) => void handleUndoAction(msg.id, actionId)}
@@ -600,22 +629,25 @@ export function AgendaAIPanel({
             );
           })
         )}
+        </div>
       </div>
 
       {/* Entrada */}
       <div className="p-3 border-t border-white/[0.06]">
-        <ChatComposer
-          value={input}
-          onChange={setInput}
-          drafts={drafts}
-          onDraftsChange={setDrafts}
-          onSend={() => void sendMessage(input)}
-          onStop={() => abortRef.current?.abort()}
-          streaming={streaming}
-          error={attachError}
-          onError={setAttachError}
-          placeholder="Añade una cita, adjunta un PDF/imagen o redacta un correo…"
-        />
+        <div className={cn(expanded && "max-w-4xl mx-auto w-full")}>
+          <ChatComposer
+            value={input}
+            onChange={setInput}
+            drafts={drafts}
+            onDraftsChange={setDrafts}
+            onSend={() => void sendMessage(input)}
+            onStop={() => abortRef.current?.abort()}
+            streaming={streaming}
+            error={attachError}
+            onError={setAttachError}
+            placeholder="Añade una cita, adjunta un PDF/imagen o redacta un correo…"
+          />
+        </div>
       </div>
     </div>
   );

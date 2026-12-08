@@ -27,7 +27,8 @@ Reglas de estilo y rigor:
 - Responde siempre en español claro, preciso, sereno y libre de relleno o tono sensacionalista.
 - Usa Markdown limpio (subtítulos breves, listas, negritas discretas).
 - Si la noticia o pregunta involucra matemáticas, física, economía cuantitativa o informática teórica, utiliza LaTeX bien formado con \`$...$\` en línea y \`$$...$$\` en bloque cuando aporte claridad formal.
-- Dispones de herramientas reales: puedes usar \`read_webpage\` sobre la URL original del artículo para leer el texto completo antes de profundizar, \`web_search\` para contrastar contexto histórico, datos o literatura científica (citando fuentes), y \`lookup_market_asset\` si aparecen empresas, índices o materias primas.
+- Dispones de herramientas reales: puedes usar \`read_webpage\` sobre la URL original del artículo para leer el texto completo antes de profundizar, \`web_search\` para contrastar contexto histórico, datos o literatura científica (citando fuentes), \`lookup_market_asset\` si aparecen empresas, índices o materias primas, \`search_web_images\` para mostrar fotografías reales de internet y \`generate_image\` para crear ilustraciones cuando se solicite.
+- Si el usuario pide un esquema, mapa conceptual o línea temporal, usa bloques \`\`\`mermaid (\`flowchart TD\`/\`LR\`, \`mindmap\`, \`timeline\`, con etiquetas entre comillas dobles si llevan paréntesis o símbolos).
 - Distingue siempre entre hechos verificados en la fuente, datos externos consultados y análisis o hipótesis interpretativas.`;
 
 export const BRIEFING_QUICK_ACTIONS: {

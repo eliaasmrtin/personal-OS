@@ -71,6 +71,7 @@ export function AgendaWorkspace() {
 
   // Modales y panel IA
   const [rightOpen, setRightOpen] = useState(false);
+  const [aiExpanded, setAiExpanded] = useState(false);
   const [mobileAiOpen, setMobileAiOpen] = useState(false);
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [eventModalDate, setEventModalDate] = useState<string | undefined>(undefined);
@@ -799,6 +800,7 @@ export function AgendaWorkspace() {
             defaultWidth={360}
             minWidth={280}
             maxWidth={680}
+            expanded={aiExpanded}
             ariaLabel="Redimensionar panel de IA"
           >
             <AgendaAIPanel
@@ -806,7 +808,12 @@ export function AgendaWorkspace() {
               emails={activeEmails}
               focusedEmail={focusedEmail}
               onExecuteAction={handleExecuteWorkspaceAction}
-              onClose={() => setRightOpen(false)}
+              expanded={aiExpanded}
+              onToggleExpand={() => setAiExpanded((v) => !v)}
+              onClose={() => {
+                setAiExpanded(false);
+                setRightOpen(false);
+              }}
             />
           </ResizableAside>
         )}
@@ -814,17 +821,31 @@ export function AgendaWorkspace() {
         {/* Drawer IA (móvil) */}
         {mobileAiOpen && (
           <div className="md:hidden fixed inset-0 z-50 flex">
+            {!aiExpanded && (
+              <div
+                className="flex-1 bg-black/60 backdrop-blur-sm"
+                onClick={() => setMobileAiOpen(false)}
+              />
+            )}
             <div
-              className="flex-1 bg-black/60 backdrop-blur-sm"
-              onClick={() => setMobileAiOpen(false)}
-            />
-            <div className="w-[90%] max-w-sm h-full bg-canvas border-l border-white/[0.1] shadow-2xl relative flex flex-col">
+              className={cn(
+                "h-full bg-canvas shadow-2xl relative flex flex-col pt-safe pb-safe",
+                aiExpanded
+                  ? "w-full max-w-none"
+                  : "w-[90%] max-w-sm border-l border-white/[0.1]",
+              )}
+            >
               <AgendaAIPanel
                 events={activeEvents}
                 emails={activeEmails}
                 focusedEmail={focusedEmail}
                 onExecuteAction={handleExecuteWorkspaceAction}
-                onClose={() => setMobileAiOpen(false)}
+                expanded={aiExpanded}
+                onToggleExpand={() => setAiExpanded((v) => !v)}
+                onClose={() => {
+                  setAiExpanded(false);
+                  setMobileAiOpen(false);
+                }}
               />
             </div>
           </div>

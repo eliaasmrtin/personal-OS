@@ -9,6 +9,7 @@ import {
 } from "@/lib/ai";
 import { FINANCE_DATA_TOOLS, tryHandleFinanceDataTool } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
+import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
 import {
   MARKET_LOOKUP_TOOL_DEFINITION,
@@ -115,9 +116,14 @@ export async function POST(req: Request) {
   const enableSearchAndCalc = !body.action || body.action === "asset_analysis" || body.action === "markets";
 
   const tools = enableDataEdits
-    ? [...WEB_TOOL_DEFINITIONS, MARKET_LOOKUP_TOOL_DEFINITION, ...FINANCE_DATA_TOOLS]
+    ? [
+        ...WEB_TOOL_DEFINITIONS,
+        ...MEDIA_TOOL_DEFINITIONS,
+        MARKET_LOOKUP_TOOL_DEFINITION,
+        ...FINANCE_DATA_TOOLS,
+      ]
     : enableSearchAndCalc
-      ? [...WEB_TOOL_DEFINITIONS, MARKET_LOOKUP_TOOL_DEFINITION]
+      ? [...WEB_TOOL_DEFINITIONS, ...MEDIA_TOOL_DEFINITIONS, MARKET_LOOKUP_TOOL_DEFINITION]
       : undefined;
 
   try {
@@ -150,6 +156,8 @@ export async function POST(req: Request) {
         ? async (call) => {
             const webRes = await tryHandleWebTool(call.name, call.arguments);
             if (webRes) return webRes;
+            const mediaRes = await tryHandleMediaTool(call.name, call.arguments);
+            if (mediaRes) return mediaRes;
             if (enableDataEdits) {
               const finRes = tryHandleFinanceDataTool(call.name, call.arguments);
               if (finRes) return finRes;

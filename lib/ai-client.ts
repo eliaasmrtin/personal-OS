@@ -3,6 +3,7 @@ import { getRepository } from "./storage";
 import { getSupabase } from "./supabase-client";
 import type {
   AILastUsedInfo,
+  AIMediaItem,
   AIMemory,
   AIMemoryContextItem,
   AIMemoryInput,
@@ -28,6 +29,7 @@ export interface StreamHandlers {
     fallbackFrom?: string;
   }) => void;
   onSources?: (sources: AISource[]) => void;
+  onMedia?: (media: AIMediaItem[]) => void;
   onAction?: (action: ClientAIAction) => void;
   onError?: (message: string) => void;
 }
@@ -89,6 +91,8 @@ export async function consumeAIStream(res: Response, handlers: StreamHandlers): 
       });
     } else if (ev.type === "sources") {
       handlers.onSources?.(ev.sources);
+    } else if (ev.type === "media") {
+      handlers.onMedia?.(ev.media);
     } else if (ev.type === "action") {
       handlers.onAction?.(ev.action);
     } else if (ev.type === "error") {

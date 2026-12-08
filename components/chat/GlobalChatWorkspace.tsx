@@ -34,13 +34,14 @@ import type { Repository } from "@/lib/storage";
 import type {
   AIConversation,
   AIIncomingAttachment,
+  AIMediaItem,
   AISource,
   ChatAttachmentMeta,
   ChatMessage,
   GlobalAIRequestBody,
   GlobalChatContextToggles,
 } from "@/lib/types";
-import { usePersistentChat } from "@/lib/use-persistent-chat";
+import { mediaItemsToAttachments, usePersistentChat } from "@/lib/use-persistent-chat";
 import { cn, formatRelative, uid } from "@/lib/utils";
 
 const CONTEXT_TOGGLES_KEY = "pos:global-chat-context";
@@ -339,6 +340,7 @@ export function GlobalChatWorkspace() {
       }
 
       let streamErr: string | null = null;
+      const collectedMedia: AIMediaItem[] = [];
       const finalText = await consumeAIStream(res, {
         onText: (fullText) => {
           const { cleanText } = parseMemoryTags(fullText);
@@ -362,6 +364,13 @@ export function GlobalChatWorkspace() {
         onSources: (sources: AISource[]) => {
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, sources } : m)),
+          );
+        },
+        onMedia: (media: AIMediaItem[]) => {
+          collectedMedia.push(...media);
+          const snapshot = [...collectedMedia];
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, media: snapshot } : m)),
           );
         },
         onError: (msg) => {
@@ -389,7 +398,7 @@ export function GlobalChatWorkspace() {
       if (!parsed.cleanText.trim()) {
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId
+            m.id === assistantId && !(m.media?.length)
               ? { ...m, content: "_Sin respuesta del modelo._", statusLabel: undefined }
               : { ...m, statusLabel: undefined },
           ),
@@ -400,6 +409,8 @@ export function GlobalChatWorkspace() {
         await persistAssistantReply({
           conversationId: activeConvId,
           content: assistantReply,
+          attachments:
+            collectedMedia.length > 0 ? mediaItemsToAttachments(collectedMedia) : undefined,
           modelUsed: resolvedModelUsed,
         }).catch(() => undefined);
       }
@@ -841,6 +852,7 @@ export function GlobalChatWorkspace() {
                           statusLabel={msg.statusLabel}
                           isStreaming={isLastAssistant}
                           sources={msg.sources}
+                          media={msg.media}
                           savedMemories={msg.savedMemories}
                           modelMeta={msg.modelMeta}
                         />

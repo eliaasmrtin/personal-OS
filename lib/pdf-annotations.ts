@@ -2,7 +2,12 @@
  * Motor de anotaciones sobre PDFs (trazos con presión de lápiz/Wacom, subrayado,
  * esquemas vectoriales, notas de texto, persistencia en IndexedDB y exportación a PDF).
  */
-import { nowIso } from "./utils";
+import type {
+  AIPdfAnnotationDraft,
+  AIPdfAnnotationUpdate,
+  PdfAnnotationSummary,
+} from "./types";
+import { nowIso, uid } from "./utils";
 
 export type PdfTool =
   | "hand"
@@ -589,6 +594,421 @@ export function hitTestAnnotation(
   }
 
   return false;
+}
+
+export function getSingleAnnotationBounds(ann: PdfAnnotation): {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+} {
+  if (ann.kind === "stroke") {
+    if (ann.points.length === 0) return { x1: 0, y1: 0, x2: 0, y2: 0 };
+    let minX = ann.points[0].x;
+    let maxX = ann.points[0].x;
+    let minY = ann.points[0].y;
+    let maxY = ann.points[0].y;
+    for (const pt of ann.points) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    return {
+      x1: Number(minX.toFixed(3)),
+      y1: Number(minY.toFixed(3)),
+      x2: Number(maxX.toFixed(3)),
+      y2: Number(maxY.toFixed(3)),
+    };
+  }
+
+  if (ann.kind === "shape") {
+    return {
+      x1: Number(Math.min(ann.x1, ann.x2).toFixed(3)),
+      y1: Number(Math.min(ann.y1, ann.y2).toFixed(3)),
+      x2: Number(Math.max(ann.x1, ann.x2).toFixed(3)),
+      y2: Number(Math.max(ann.y1, ann.y2).toFixed(3)),
+    };
+  }
+
+  const paragraphs = ann.text.split("\n");
+  const longest = paragraphs.reduce((m, l) => Math.max(m, l.length), 1);
+  const estCharW = (ann.fontSize / 1000) * 0.6;
+  const estW =
+    ann.width && ann.width > 0
+      ? Math.max(0.08, ann.width)
+      : Math.max(0.08, longest * estCharW + 0.03);
+  let estLineCount = paragraphs.length;
+  if (ann.width && ann.width > 0) {
+    const charsPerLine = Math.max(6, Math.floor((ann.width - 0.02) / estCharW));
+    estLineCount = paragraphs.reduce(
+      (sum, line) => sum + Math.max(1, Math.ceil(line.length / charsPerLine)),
+      0,
+    );
+  }
+  const estH = Math.max(0.04, estLineCount * (ann.fontSize / 1000) * 1.45 + 0.02);
+  return {
+    x1: Number(ann.x.toFixed(3)),
+    y1: Number(ann.y.toFixed(3)),
+    x2: Number((ann.x + estW).toFixed(3)),
+    y2: Number((ann.y + estH).toFixed(3)),
+  };
+}
+
+export function summarizePageAnnotations(
+  annotations: PdfAnnotation[],
+): PdfAnnotationSummary[] {
+  return annotations.map((ann) => {
+    const bounds = getSingleAnnotationBounds(ann);
+    if (ann.kind === "stroke") {
+      return {
+        id: ann.id,
+        kind: "stroke",
+        tool: ann.tool,
+        color: ann.color,
+        bounds,
+      };
+    }
+    if (ann.kind === "shape") {
+      return {
+        id: ann.id,
+        kind: "shape",
+        shape: ann.shape,
+        color: ann.color,
+        bounds,
+      };
+    }
+    return {
+      id: ann.id,
+      kind: "text",
+      color: ann.color,
+      text: ann.text.slice(0, 140),
+      bounds,
+    };
+  });
+}
+
+function clampCoord(n: number, min = -0.6, max = 1.6): number {
+  return Math.max(min, Math.min(max, n));
+}
+
+export function buildPdfAnnotationFromDraft(
+  draft: AIPdfAnnotationDraft,
+): PdfAnnotation | null {
+  if (!draft || typeof draft !== "object") return null;
+
+  if (draft.kind === "shape") {
+    const validShapes = new Set(["line", "arrow", "rect", "ellipse"]);
+    if (!validShapes.has(draft.shape)) return null;
+    if (
+      ![draft.x1, draft.y1, draft.x2, draft.y2].every(
+        (v) => typeof v === "number" && Number.isFinite(v),
+      )
+    ) {
+      return null;
+    }
+    const size =
+      typeof draft.size === "number" && Number.isFinite(draft.size)
+        ? Math.max(1, Math.min(18, draft.size))
+        : 3;
+    return {
+      id: uid(),
+      kind: "shape",
+      shape: draft.shape,
+      color: typeof draft.color === "string" && draft.color.trim() ? draft.color.trim() : "#0A84FF",
+      size,
+      fill: typeof draft.fill === "boolean" ? draft.fill : false,
+      x1: clampCoord(draft.x1),
+      y1: clampCoord(draft.y1),
+      x2: clampCoord(draft.x2),
+      y2: clampCoord(draft.y2),
+    };
+  }
+
+  if (draft.kind === "text") {
+    if (
+      typeof draft.x !== "number" ||
+      !Number.isFinite(draft.x) ||
+      typeof draft.y !== "number" ||
+      !Number.isFinite(draft.y) ||
+      typeof draft.text !== "string" ||
+      !draft.text.trim()
+    ) {
+      return null;
+    }
+    const fontSize =
+      typeof draft.fontSize === "number" && Number.isFinite(draft.fontSize)
+        ? Math.max(10, Math.min(40, draft.fontSize))
+        : 16;
+    const width =
+      typeof draft.width === "number" && Number.isFinite(draft.width) && draft.width > 0
+        ? Math.max(0.08, Math.min(0.95, draft.width))
+        : undefined;
+    return {
+      id: uid(),
+      kind: "text",
+      color: typeof draft.color === "string" && draft.color.trim() ? draft.color.trim() : "#111827",
+      fontSize,
+      x: clampCoord(draft.x),
+      y: clampCoord(draft.y),
+      width,
+      text: draft.text.trim(),
+      bg: draft.bg !== undefined ? Boolean(draft.bg) : true,
+    };
+  }
+
+  if (draft.kind === "stroke") {
+    if (!Array.isArray(draft.points) || draft.points.length === 0) return null;
+    const tool = draft.tool === "highlighter" ? "highlighter" : "pen";
+    const points: StrokePoint[] = draft.points
+      .filter(
+        (pt) =>
+          pt &&
+          typeof pt.x === "number" &&
+          Number.isFinite(pt.x) &&
+          typeof pt.y === "number" &&
+          Number.isFinite(pt.y),
+      )
+      .map((pt) => ({
+        x: clampCoord(pt.x),
+        y: clampCoord(pt.y),
+        p:
+          typeof pt.p === "number" && Number.isFinite(pt.p)
+            ? Math.max(0.1, Math.min(1, pt.p))
+            : 0.6,
+      }));
+    if (points.length === 0) return null;
+    const defaultSize = tool === "highlighter" ? 22 : 3;
+    const size =
+      typeof draft.size === "number" && Number.isFinite(draft.size)
+        ? Math.max(1, Math.min(45, draft.size))
+        : defaultSize;
+    const opacity =
+      typeof draft.opacity === "number" && Number.isFinite(draft.opacity)
+        ? Math.max(0.1, Math.min(1, draft.opacity))
+        : tool === "highlighter"
+          ? 0.35
+          : 1;
+    return {
+      id: uid(),
+      kind: "stroke",
+      tool,
+      color:
+        typeof draft.color === "string" && draft.color.trim()
+          ? draft.color.trim()
+          : tool === "highlighter"
+            ? "#FDE047"
+            : "#0A84FF",
+      size,
+      opacity,
+      pressureEnabled: false,
+      points,
+    };
+  }
+
+  return null;
+}
+
+export function applyPdfAnnotationUpdate(
+  ann: PdfAnnotation,
+  patch: AIPdfAnnotationUpdate,
+): PdfAnnotation {
+  const dx = typeof patch.dx === "number" && Number.isFinite(patch.dx) ? patch.dx : 0;
+  const dy = typeof patch.dy === "number" && Number.isFinite(patch.dy) ? patch.dy : 0;
+  const nextColor =
+    typeof patch.color === "string" && patch.color.trim() ? patch.color.trim() : ann.color;
+
+  if (ann.kind === "stroke") {
+    const nextSize =
+      typeof patch.size === "number" && Number.isFinite(patch.size)
+        ? Math.max(1, Math.min(45, patch.size))
+        : ann.size;
+    const points =
+      dx !== 0 || dy !== 0
+        ? ann.points.map((pt) => ({
+            ...pt,
+            x: clampCoord(pt.x + dx),
+            y: clampCoord(pt.y + dy),
+          }))
+        : ann.points;
+    return { ...ann, color: nextColor, size: nextSize, points };
+  }
+
+  if (ann.kind === "shape") {
+    const nextSize =
+      typeof patch.size === "number" && Number.isFinite(patch.size)
+        ? Math.max(1, Math.min(18, patch.size))
+        : ann.size;
+    const x1 =
+      typeof patch.x1 === "number" && Number.isFinite(patch.x1)
+        ? clampCoord(patch.x1)
+        : clampCoord(ann.x1 + dx);
+    const y1 =
+      typeof patch.y1 === "number" && Number.isFinite(patch.y1)
+        ? clampCoord(patch.y1)
+        : clampCoord(ann.y1 + dy);
+    const x2 =
+      typeof patch.x2 === "number" && Number.isFinite(patch.x2)
+        ? clampCoord(patch.x2)
+        : clampCoord(ann.x2 + dx);
+    const y2 =
+      typeof patch.y2 === "number" && Number.isFinite(patch.y2)
+        ? clampCoord(patch.y2)
+        : clampCoord(ann.y2 + dy);
+    return {
+      ...ann,
+      color: nextColor,
+      size: nextSize,
+      fill: typeof patch.fill === "boolean" ? patch.fill : ann.fill,
+      x1,
+      y1,
+      x2,
+      y2,
+    };
+  }
+
+  // kind === "text"
+  const fontSize =
+    typeof patch.fontSize === "number" && Number.isFinite(patch.fontSize)
+      ? Math.max(10, Math.min(40, patch.fontSize))
+      : ann.fontSize;
+  const x =
+    typeof patch.x === "number" && Number.isFinite(patch.x)
+      ? clampCoord(patch.x)
+      : clampCoord(ann.x + dx);
+  const y =
+    typeof patch.y === "number" && Number.isFinite(patch.y)
+      ? clampCoord(patch.y)
+      : clampCoord(ann.y + dy);
+  const width =
+    typeof patch.width === "number" && Number.isFinite(patch.width) && patch.width > 0
+      ? Math.max(0.08, Math.min(0.95, patch.width))
+      : ann.width;
+  return {
+    ...ann,
+    color: nextColor,
+    fontSize,
+    text: typeof patch.text === "string" && patch.text.trim() ? patch.text.trim() : ann.text,
+    bg: typeof patch.bg === "boolean" ? patch.bg : ann.bg,
+    x,
+    y,
+    width,
+  };
+}
+
+export type PdfAnnotationActionPayload =
+  | {
+      kind: "study.pdf_add_annotations";
+      payload: { pdfId?: string; page: number; annotations: AIPdfAnnotationDraft[] };
+    }
+  | {
+      kind: "study.pdf_update_annotations";
+      payload: { pdfId?: string; page: number; updates: AIPdfAnnotationUpdate[] };
+    }
+  | {
+      kind: "study.pdf_replace_annotations";
+      payload: {
+        pdfId?: string;
+        page: number;
+        removeIds: string[];
+        add: AIPdfAnnotationDraft[];
+      };
+    }
+  | {
+      kind: "study.pdf_delete_annotations";
+      payload: { pdfId?: string; page: number; ids?: string[]; clearPage?: boolean };
+    };
+
+export function mutatePdfAnnotationsPages(
+  pages: Record<string, PdfAnnotation[]>,
+  action: PdfAnnotationActionPayload,
+): { nextPages: Record<string, PdfAnnotation[]>; detail: string; changed: boolean } {
+  const pageNum = Math.max(1, Math.round(action.payload.page || 1));
+  const key = String(pageNum);
+  const current = pages[key] ?? [];
+
+  if (action.kind === "study.pdf_add_annotations") {
+    const built = action.payload.annotations
+      .map(buildPdfAnnotationFromDraft)
+      .filter((a): a is PdfAnnotation => a !== null);
+    if (built.length === 0) {
+      return { nextPages: pages, detail: "Sin anotaciones válidas que añadir", changed: false };
+    }
+    return {
+      nextPages: { ...pages, [key]: [...current, ...built] },
+      detail: `Añadidas ${built.length} anotaciones en página ${pageNum}`,
+      changed: true,
+    };
+  }
+
+  if (action.kind === "study.pdf_update_annotations") {
+    const patchMap = new Map(action.payload.updates.map((u) => [u.id, u]));
+    let updatedCount = 0;
+    const nextList = current.map((ann) => {
+      const patch = patchMap.get(ann.id);
+      if (!patch) return ann;
+      updatedCount++;
+      return applyPdfAnnotationUpdate(ann, patch);
+    });
+    if (updatedCount === 0) {
+      return {
+        nextPages: pages,
+        detail: `No se encontraron anotaciones para actualizar en página ${pageNum}`,
+        changed: false,
+      };
+    }
+    return {
+      nextPages: { ...pages, [key]: nextList },
+      detail: `Actualizadas ${updatedCount} anotaciones en página ${pageNum}`,
+      changed: true,
+    };
+  }
+
+  if (action.kind === "study.pdf_replace_annotations") {
+    const removeSet = new Set(action.payload.removeIds);
+    const kept = current.filter((ann) => !removeSet.has(ann.id));
+    const added = action.payload.add
+      .map(buildPdfAnnotationFromDraft)
+      .filter((a): a is PdfAnnotation => a !== null);
+    if (kept.length === current.length && added.length === 0) {
+      return { nextPages: pages, detail: "Sin cambios que aplicar", changed: false };
+    }
+    return {
+      nextPages: { ...pages, [key]: [...kept, ...added] },
+      detail: `Editadas anotaciones en página ${pageNum} (${current.length - kept.length} sustituidas, ${added.length} añadidas)`,
+      changed: true,
+    };
+  }
+
+  // study.pdf_delete_annotations
+  if (action.payload.clearPage) {
+    if (current.length === 0) {
+      return { nextPages: pages, detail: `La página ${pageNum} ya estaba limpia`, changed: false };
+    }
+    const next = { ...pages };
+    delete next[key];
+    return {
+      nextPages: next,
+      detail: `Eliminadas todas las anotaciones de la página ${pageNum}`,
+      changed: true,
+    };
+  }
+
+  const delSet = new Set(action.payload.ids ?? []);
+  const filtered = current.filter((ann) => !delSet.has(ann.id));
+  const removed = current.length - filtered.length;
+  if (removed === 0) {
+    return {
+      nextPages: pages,
+      detail: `No se encontraron anotaciones a eliminar en página ${pageNum}`,
+      changed: false,
+    };
+  }
+  return {
+    nextPages: { ...pages, [key]: filtered },
+    detail: `Eliminadas ${removed} anotaciones de la página ${pageNum}`,
+    changed: true,
+  };
 }
 
 export function getAnnotationsBounds(annotations: PdfAnnotation[]): {

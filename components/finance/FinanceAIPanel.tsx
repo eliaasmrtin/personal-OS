@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Brain, Check, Copy, PanelRightClose } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
-import { AIMessageExtras } from "@/components/ui/AIMessageExtras";
+import { AIPanelExpandButton, AIMessageExtras } from "@/components/ui/AIMessageExtras";
 import { ChatComposer } from "@/components/ui/ChatComposer";
 import { ChatHistoryBar } from "@/components/ui/ChatHistoryBar";
 import { ChatMessageAttachments } from "@/components/ui/ChatMessageAttachments";
@@ -15,6 +15,7 @@ import { useAIPreferences } from "@/lib/ai-preferences";
 import { FINANCE_QUICK_ACTIONS } from "@/lib/finance-prompts";
 import type {
   AIIncomingAttachment,
+  AIMediaItem,
   AISource,
   ChatActionItem,
   ChatAttachmentMeta,
@@ -23,7 +24,7 @@ import type {
   FinanceAction,
   FinanceAIRequestBody,
 } from "@/lib/types";
-import { usePersistentChat } from "@/lib/use-persistent-chat";
+import { mediaItemsToAttachments, usePersistentChat } from "@/lib/use-persistent-chat";
 import { cn, uid } from "@/lib/utils";
 
 export interface FinanceActionResult {
@@ -34,12 +35,16 @@ export interface FinanceActionResult {
 interface FinanceAIPanelProps {
   financialSummary: string;
   onExecuteAction: (action: ClientAIAction) => Promise<FinanceActionResult>;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   onClose?: () => void;
 }
 
 export function FinanceAIPanel({
   financialSummary,
   onExecuteAction,
+  expanded = false,
+  onToggleExpand,
   onClose,
 }: FinanceAIPanelProps) {
   const {
@@ -253,6 +258,7 @@ export function FinanceAIPanel({
       }
 
       let streamErr: string | null = null;
+      const collectedMedia: AIMediaItem[] = [];
       const finalText = await consumeAIStream(res, {
         onText: (fullText) => {
           const { cleanText } = parseMemoryTags(fullText);
@@ -276,6 +282,13 @@ export function FinanceAIPanel({
         onSources: (sources: AISource[]) => {
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, sources } : m)),
+          );
+        },
+        onMedia: (media: AIMediaItem[]) => {
+          collectedMedia.push(...media);
+          const snapshot = [...collectedMedia];
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, media: snapshot } : m)),
           );
         },
         onAction: (action: ClientAIAction) => {
@@ -316,7 +329,7 @@ export function FinanceAIPanel({
       if (!parsed.cleanText.trim()) {
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId && !(m.actions?.length)
+            m.id === assistantId && !(m.actions?.length) && !(m.media?.length)
               ? { ...m, content: "_Sin respuesta del modelo._", statusLabel: undefined }
               : { ...m, statusLabel: undefined },
           ),
@@ -327,6 +340,8 @@ export function FinanceAIPanel({
         await persistAssistantReply({
           conversationId: activeConvId,
           content: assistantReply,
+          attachments:
+            collectedMedia.length > 0 ? mediaItemsToAttachments(collectedMedia) : undefined,
           modelUsed: resolvedModelUsed,
         }).catch(() => undefined);
       }
@@ -407,6 +422,13 @@ export function FinanceAIPanel({
                 }
               }}
             />
+            {onToggleExpand && (
+              <AIPanelExpandButton
+                expanded={expanded}
+                onToggle={onToggleExpand}
+                restoreLabel="Economía"
+              />
+            )}
             {onClose && (
               <button
                 type="button"
@@ -462,7 +484,13 @@ export function FinanceAIPanel({
       </div>
 
       {/* Historial */}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
+        <div
+          className={cn(
+            messages.length === 0 ? "h-full" : "space-y-3",
+            expanded && "max-w-4xl mx-auto w-full py-2",
+          )}
+        >
         {messages.length === 0 ? (
           <div className="h-full flex items-center justify-center text-center px-5 py-8">
             <p className="text-[12.5px] text-label-3 leading-relaxed">
@@ -524,6 +552,7 @@ export function FinanceAIPanel({
                       isStreaming={isLastAssistant}
                       actions={msg.actions}
                       sources={msg.sources}
+                      media={msg.media}
                       savedMemories={msg.savedMemories}
                       modelMeta={msg.modelMeta}
                       onUndoAction={(aid) => void handleUndoAction(msg.id, aid)}
@@ -571,22 +600,25 @@ export function FinanceAIPanel({
             );
           })
         )}
+        </div>
       </div>
 
       {/* Entrada */}
       <div className="p-3 border-t border-white/[0.06]">
-        <ChatComposer
-          value={input}
-          onChange={setInput}
-          drafts={drafts}
-          onDraftsChange={setDrafts}
-          onSend={() => void sendMessage(input)}
-          onStop={() => abortRef.current?.abort()}
-          streaming={streaming}
-          error={attachError}
-          onError={setAttachError}
-          placeholder="Añade gastos, adjunta facturas/CSV/imágenes o busca en internet…"
-        />
+        <div className={cn(expanded && "max-w-4xl mx-auto w-full")}>
+          <ChatComposer
+            value={input}
+            onChange={setInput}
+            drafts={drafts}
+            onDraftsChange={setDrafts}
+            onSend={() => void sendMessage(input)}
+            onStop={() => abortRef.current?.abort()}
+            streaming={streaming}
+            error={attachError}
+            onError={setAttachError}
+            placeholder="Añade gastos, adjunta facturas/CSV/imágenes o busca en internet…"
+          />
+        </div>
       </div>
     </div>
   );
