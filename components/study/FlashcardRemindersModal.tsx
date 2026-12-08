@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
@@ -59,6 +59,13 @@ const WEEK_DAYS: { value: number; short: string; label: string }[] = [
   { value: 0, short: "D", label: "Domingo" },
 ];
 
+function getDefaultNextHour(): string {
+  const nextHour = (new Date().getHours() + 1) % 24;
+  return `${String(nextHour).padStart(2, "0")}:00`;
+}
+
+const TIME_INPUT_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
 function PlatformIcon({ platform, className }: { platform: DevicePlatform; className?: string }) {
   if (platform === "mobile") return <Smartphone className={className} />;
   if (platform === "tablet") return <Tablet className={className} />;
@@ -86,7 +93,10 @@ export function FlashcardRemindersModal({
   const [prefs, setPrefs] = useState<NotificationPreferences>(() =>
     loadLocalNotificationPreferences(),
   );
-  const [newTime, setNewTime] = useState("18:00");
+  const prefsRef = useRef<NotificationPreferences>(prefs);
+  const saveSeqRef = useRef(0);
+  const timeInputRef = useRef<HTMLInputElement>(null);
+  const [newTime, setNewTime] = useState<string>(() => getDefaultNextHour());
   const [subscriptions, setSubscriptions] = useState<PushSubscriptionSummary[]>([]);
 
   const [loading, setLoading] = useState(false);
@@ -98,109 +108,122 @@ export function FlashcardRemindersModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
-  const refreshState = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    const info = detectDeviceInfo();
-    setDevice(info);
-    if (typeof window !== "undefined" && "Notification" in window) {
-      setPermission(Notification.permission);
-    }
-
-    try {
-      const [vapidRes, currentSub, token] = await Promise.all([
-        fetch("/api/notifications/vapid-key")
-          .then((r) => (r.ok ? r.json() : { configured: false, publicKey: null }))
-          .catch(() => ({ configured: false, publicKey: null })),
-        getCurrentPushSubscription(),
-        getSupabaseAccessToken(),
-      ]);
-
-      setVapidConfigured(Boolean(vapidRes?.configured && vapidRes?.publicKey));
-      setVapidPublicKey(typeof vapidRes?.publicKey === "string" ? vapidRes.publicKey : null);
-      setCurrentEndpoint(currentSub?.endpoint ?? null);
-      setHasSupabaseSession(Boolean(token));
-
-      const localPrefs = loadLocalNotificationPreferences();
-
-      if (token) {
-        const headers = { Authorization: `Bearer ${token}` };
-        const [prefsRes, subsRes] = await Promise.all([
-          fetch("/api/notifications/preferences", { headers }),
-          fetch("/api/notifications/subscriptions", { headers }),
-        ]);
-
-        if (prefsRes.ok) {
-          const data = (await prefsRes.json()) as { preferences?: NotificationPreferences };
-          if (data.preferences) {
-            const normalized = normalizeNotificationPreferences(data.preferences);
-            setPrefs(normalized);
-            saveLocalNotificationPreferences(normalized);
-          }
-        } else {
-          setPrefs(localPrefs);
-        }
-
-        if (subsRes.ok) {
-          const data = (await subsRes.json()) as { subscriptions?: PushSubscriptionSummary[] };
-          let syncedSubs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
-          const hasCurrentPermission =
-            typeof window !== "undefined" &&
-            "Notification" in window &&
-            Notification.permission === "granted";
-
-          if (
-            currentSub &&
-            hasCurrentPermission &&
-            !syncedSubs.some((item) => item.endpoint === currentSub.endpoint)
-          ) {
-            const syncRes = await fetch("/api/notifications/subscriptions", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({
-                subscription: currentSub.toJSON(),
-                deviceLabel: info.label,
-                platform: info.platform,
-              }),
-            }).catch(() => null);
-
-            if (syncRes?.ok) {
-              const syncData = (await syncRes.json().catch(() => ({}))) as {
-                subscription?: PushSubscriptionSummary;
-              };
-              if (syncData.subscription) {
-                syncedSubs = [
-                  syncData.subscription,
-                  ...syncedSubs.filter(
-                    (item) => item.endpoint !== syncData.subscription!.endpoint,
-                  ),
-                ];
-              }
-            }
-          }
-
-          setSubscriptions(syncedSubs);
-        }
-      } else {
-        setPrefs(localPrefs);
-        setSubscriptions([]);
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "No se pudo cargar la configuración de avisos.",
-      );
-    } finally {
-      setLoading(false);
-      setHasSyncedState(true);
-    }
-  }, []);
+  useEffect(() => {
+    prefsRef.current = prefs;
+  }, [prefs]);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+
+    async function refreshState() {
+      setLoading(true);
+      setErrorMsg(null);
+      const info = detectDeviceInfo();
+      setDevice(info);
+      if (typeof window !== "undefined" && "Notification" in window) {
+        setPermission(Notification.permission);
+      }
+
+      try {
+        const [vapidRes, currentSub, token] = await Promise.all([
+          fetch("/api/notifications/vapid-key")
+            .then((r) => (r.ok ? r.json() : { configured: false, publicKey: null }))
+            .catch(() => ({ configured: false, publicKey: null })),
+          getCurrentPushSubscription(),
+          getSupabaseAccessToken(),
+        ]);
+
+        if (cancelled) return;
+        setVapidConfigured(Boolean(vapidRes?.configured && vapidRes?.publicKey));
+        setVapidPublicKey(typeof vapidRes?.publicKey === "string" ? vapidRes.publicKey : null);
+        setCurrentEndpoint(currentSub?.endpoint ?? null);
+        setHasSupabaseSession(Boolean(token));
+
+        const localPrefs = loadLocalNotificationPreferences();
+
+        if (token) {
+          const headers = { Authorization: `Bearer ${token}` };
+          const [prefsRes, subsRes] = await Promise.all([
+            fetch("/api/notifications/preferences", { headers }),
+            fetch("/api/notifications/subscriptions", { headers }),
+          ]);
+
+          if (cancelled) return;
+          if (prefsRes.ok) {
+            const data = (await prefsRes.json()) as { preferences?: NotificationPreferences };
+            if (data.preferences) {
+              const normalized = normalizeNotificationPreferences(data.preferences);
+              setPrefs(normalized);
+              saveLocalNotificationPreferences(normalized);
+            }
+          } else {
+            setPrefs(localPrefs);
+          }
+
+          if (subsRes.ok) {
+            const data = (await subsRes.json()) as { subscriptions?: PushSubscriptionSummary[] };
+            let syncedSubs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+            const hasCurrentPermission =
+              typeof window !== "undefined" &&
+              "Notification" in window &&
+              Notification.permission === "granted";
+
+            if (
+              currentSub &&
+              hasCurrentPermission &&
+              !syncedSubs.some((item) => item.endpoint === currentSub.endpoint)
+            ) {
+              const syncRes = await fetch("/api/notifications/subscriptions", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                  subscription: currentSub.toJSON(),
+                  deviceLabel: info.label,
+                  platform: info.platform,
+                }),
+              }).catch(() => null);
+
+              if (syncRes?.ok) {
+                const syncData = (await syncRes.json().catch(() => ({}))) as {
+                  subscription?: PushSubscriptionSummary;
+                };
+                if (syncData.subscription) {
+                  syncedSubs = [
+                    syncData.subscription,
+                    ...syncedSubs.filter(
+                      (item) => item.endpoint !== syncData.subscription!.endpoint,
+                    ),
+                  ];
+                }
+              }
+            }
+
+            if (!cancelled) {
+              setSubscriptions(syncedSubs);
+            }
+          }
+        } else {
+          setPrefs(localPrefs);
+          setSubscriptions([]);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMsg(
+            err instanceof Error ? err.message : "No se pudo cargar la configuración de avisos.",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+          setHasSyncedState(true);
+        }
+      }
+    }
+
     queueMicrotask(() => {
       if (cancelled) return;
       setNoticeMsg(null);
@@ -209,7 +232,7 @@ export function FlashcardRemindersModal({
     return () => {
       cancelled = true;
     };
-  }, [open, refreshState]);
+  }, [open]);
 
   useEffect(() => {
     if (!hasSyncedState) return;
@@ -327,11 +350,34 @@ export function FlashcardRemindersModal({
     setErrorMsg(null);
     setNoticeMsg(null);
 
+    let swMessageListener: ((event: MessageEvent) => void) | null = null;
+
     try {
       const token = await getSupabaseAccessToken();
       const currentSub = await getCurrentPushSubscription();
 
       if (vapidConfigured && (token || currentSub)) {
+        const shouldAwaitSwReceipt = Boolean(currentSub && "serviceWorker" in navigator);
+        let resolveReceipt: ((received: boolean) => void) | null = null;
+        const receiptPromise = shouldAwaitSwReceipt
+          ? new Promise<boolean>((resolve) => {
+              resolveReceipt = resolve;
+            })
+          : null;
+
+        if (shouldAwaitSwReceipt) {
+          swMessageListener = (event: MessageEvent) => {
+            if (
+              event.data &&
+              typeof event.data === "object" &&
+              (event.data as { type?: unknown }).type === "PUSH_RECEIVED"
+            ) {
+              resolveReceipt?.(true);
+            }
+          };
+          navigator.serviceWorker.addEventListener("message", swMessageListener);
+        }
+
         const res = await fetch("/api/notifications/test", {
           method: "POST",
           headers: {
@@ -351,6 +397,37 @@ export function FlashcardRemindersModal({
         if (!res.ok) {
           throw new Error(data.error || "No se pudo enviar la notificación de prueba.");
         }
+
+        if (receiptPromise) {
+          const received = await Promise.race([
+            receiptPromise,
+            new Promise<boolean>((resolve) => {
+              window.setTimeout(() => resolve(false), 4000);
+            }),
+          ]);
+
+          if (received) {
+            setNoticeMsg("Notificación push recibida en este dispositivo.");
+            return;
+          }
+
+          const fallbackPayload = buildFlashcardNotificationPayload({
+            dueCount,
+            currentStreak,
+            todayReviews,
+            isLastSlotOfDay: false,
+            streakProtection: prefsRef.current.streakProtection,
+            slotKey: `test-fallback-${Date.now()}`,
+          });
+          const shown = await showLocalServiceWorkerNotification(fallbackPayload);
+          setNoticeMsg(
+            shown
+              ? "El servidor envió el push, pero este navegador no despertó el Service Worker en 4 s; se mostró un aviso local. Si tampoco ves el aviso local, revisa los permisos de notificaciones de Chrome en tu sistema."
+              : "El servidor aceptó el push, pero este navegador bloqueó mostrar la notificación. Revisa los ajustes de notificaciones del navegador y del sistema.",
+          );
+          return;
+        }
+
         setNoticeMsg(
           `Notificación push enviada a ${data.sent ?? 1} ${
             data.sent === 1 ? "dispositivo" : "dispositivos"
@@ -364,7 +441,7 @@ export function FlashcardRemindersModal({
         currentStreak,
         todayReviews,
         isLastSlotOfDay: false,
-        streakProtection: prefs.streakProtection,
+        streakProtection: prefsRef.current.streakProtection,
         slotKey: `test-${Date.now()}`,
       });
       const shown = await showLocalServiceWorkerNotification(payload);
@@ -375,12 +452,17 @@ export function FlashcardRemindersModal({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Falló el envío de prueba.");
     } finally {
+      if (swMessageListener && "serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", swMessageListener);
+      }
       setTesting(false);
     }
   }
 
   async function persistPreferences(next: NotificationPreferences) {
+    const seq = ++saveSeqRef.current;
     const normalized = normalizeNotificationPreferences(next);
+    prefsRef.current = normalized;
     setPrefs(normalized);
     saveLocalNotificationPreferences(normalized);
 
@@ -408,60 +490,87 @@ export function FlashcardRemindersModal({
       if (!res.ok) {
         throw new Error(data.error || "No se pudo guardar el horario en Supabase.");
       }
-      if (data.preferences) {
-        const synced = normalizeNotificationPreferences(data.preferences);
-        setPrefs(synced);
-        saveLocalNotificationPreferences(synced);
+      if (seq === saveSeqRef.current) {
+        if (data.preferences) {
+          const synced = normalizeNotificationPreferences(data.preferences);
+          prefsRef.current = synced;
+          setPrefs(synced);
+          saveLocalNotificationPreferences(synced);
+        }
+        setNoticeMsg("Horario sincronizado para todos tus dispositivos.");
       }
-      setNoticeMsg("Horario sincronizado para todos tus dispositivos.");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Error guardando preferencias.");
+      if (seq === saveSeqRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : "Error guardando preferencias.");
+      }
     } finally {
-      setSavingPrefs(false);
+      if (seq === saveSeqRef.current) {
+        setSavingPrefs(false);
+      }
     }
   }
 
   function handleAddTime() {
-    if (!newTime || prefs.reminderTimes.includes(newTime)) return;
-    if (prefs.reminderTimes.length >= 6) {
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    const candidate = (timeInputRef.current?.value || newTime).trim();
+    if (!TIME_INPUT_RE.test(candidate)) {
+      setErrorMsg("Selecciona una hora válida (HH:MM).");
+      return;
+    }
+
+    const current = prefsRef.current;
+    if (current.reminderTimes.includes(candidate)) {
+      setNoticeMsg(`La hora ${candidate} ya está añadida.`);
+      return;
+    }
+    if (current.reminderTimes.length >= 6) {
       setErrorMsg("Máximo 6 recordatorios diarios.");
       return;
     }
+
     const next = {
-      ...prefs,
-      reminderTimes: [...prefs.reminderTimes, newTime].sort(),
+      ...current,
+      reminderTimes: [...current.reminderTimes, candidate].sort(),
     };
     void persistPreferences(next);
   }
 
   function handleRemoveTime(time: string) {
-    if (prefs.reminderTimes.length <= 1) {
-      setErrorMsg("Deja al menos una hora de recordatorio.");
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    const current = prefsRef.current;
+    if (current.reminderTimes.length <= 1) {
+      setErrorMsg("Deja al menos una hora de recordatorio (añade otra antes de quitar esta).");
       return;
     }
     const next = {
-      ...prefs,
-      reminderTimes: prefs.reminderTimes.filter((t) => t !== time),
+      ...current,
+      reminderTimes: current.reminderTimes.filter((t) => t !== time),
     };
     void persistPreferences(next);
   }
 
   function toggleDay(day: number) {
-    const exists = prefs.daysOfWeek.includes(day);
+    setErrorMsg(null);
+    const current = prefsRef.current;
+    const exists = current.daysOfWeek.includes(day);
     const nextDays = exists
-      ? prefs.daysOfWeek.filter((d) => d !== day)
-      : [...prefs.daysOfWeek, day].sort((a, b) => a - b);
-    void persistPreferences({ ...prefs, daysOfWeek: nextDays });
+      ? current.daysOfWeek.filter((d) => d !== day)
+      : [...current.daysOfWeek, day].sort((a, b) => a - b);
+    void persistPreferences({ ...current, daysOfWeek: nextDays });
   }
 
   function detectBrowserTimezone() {
+    setErrorMsg(null);
+    const current = prefsRef.current;
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (tz && isValidTimeZone(tz)) {
-        void persistPreferences({ ...prefs, timezone: tz });
+        void persistPreferences({ ...current, timezone: tz });
       }
     } catch {
-      void persistPreferences({ ...prefs, timezone: DEFAULT_NOTIFICATION_PREFERENCES.timezone });
+      void persistPreferences({ ...current, timezone: DEFAULT_NOTIFICATION_PREFERENCES.timezone });
     }
   }
 
@@ -649,7 +758,9 @@ export function FlashcardRemindersModal({
               role="switch"
               aria-checked={prefs.enabled}
               onClick={() => {
-                void persistPreferences({ ...prefs, enabled: !prefs.enabled });
+                setErrorMsg(null);
+                const current = prefsRef.current;
+                void persistPreferences({ ...current, enabled: !current.enabled });
               }}
               className={cn(
                 "relative inline-flex h-6 w-11 shrink-0 rounded-full border transition-colors",
@@ -672,25 +783,35 @@ export function FlashcardRemindersModal({
           <div className="space-y-2">
             <div className="text-[12px] font-medium text-label-2">Horas del día</div>
             <div className="flex flex-wrap items-center gap-2">
-              {prefs.reminderTimes.map((time) => (
-                <span
-                  key={time}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-elevated border border-white/[0.09] px-2.5 py-1 text-[12.5px] font-medium text-label tabular-nums"
-                >
-                  <span>{time}</span>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveTime(time)}
-                    className="text-label-3 hover:text-sys-red transition-colors"
-                    aria-label={`Quitar ${time}`}
+              {prefs.reminderTimes.map((time) => {
+                const isLastRemaining = prefs.reminderTimes.length <= 1;
+                return (
+                  <span
+                    key={time}
+                    className="inline-flex items-center gap-1 rounded-lg bg-elevated border border-white/[0.09] pl-2.5 pr-1.5 py-1 text-[12.5px] font-medium text-label tabular-nums"
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </span>
-              ))}
+                    <span>{time}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveTime(time)}
+                      disabled={isLastRemaining}
+                      title={
+                        isLastRemaining
+                          ? "Añade otra hora para poder quitar la última"
+                          : `Quitar ${time}`
+                      }
+                      className="p-1 -mr-0.5 rounded-md text-label-3 hover:text-sys-red hover:bg-sys-red/15 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                      aria-label={`Quitar ${time}`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                );
+              })}
 
               <div className="inline-flex items-center gap-1.5">
                 <input
+                  ref={timeInputRef}
                   type="time"
                   value={newTime}
                   onChange={(e) => setNewTime(e.target.value)}
@@ -707,6 +828,11 @@ export function FlashcardRemindersModal({
                 </button>
               </div>
             </div>
+            {prefs.reminderTimes.length <= 1 && (
+              <p className="text-[11px] text-label-3">
+                Añade otra hora para poder quitar la última.
+              </p>
+            )}
           </div>
 
           {/* Días de la semana */}
@@ -750,7 +876,8 @@ export function FlashcardRemindersModal({
                 type="checkbox"
                 checked={prefs.onlyWhenDue}
                 onChange={(e) => {
-                  void persistPreferences({ ...prefs, onlyWhenDue: e.target.checked });
+                  setErrorMsg(null);
+                  void persistPreferences({ ...prefsRef.current, onlyWhenDue: e.target.checked });
                 }}
                 className="mt-1 h-4 w-4 accent-[#0A84FF] rounded"
               />
@@ -769,7 +896,11 @@ export function FlashcardRemindersModal({
                 type="checkbox"
                 checked={prefs.streakProtection}
                 onChange={(e) => {
-                  void persistPreferences({ ...prefs, streakProtection: e.target.checked });
+                  setErrorMsg(null);
+                  void persistPreferences({
+                    ...prefsRef.current,
+                    streakProtection: e.target.checked,
+                  });
                 }}
                 className="mt-1 h-4 w-4 accent-[#0A84FF] rounded"
               />
@@ -779,7 +910,7 @@ export function FlashcardRemindersModal({
           <div className="flex items-center justify-end pt-1">
             <button
               type="button"
-              onClick={() => persistPreferences(prefs)}
+              onClick={() => persistPreferences(prefsRef.current)}
               disabled={savingPrefs}
               className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-50 px-4 py-2 text-[12.5px] font-semibold text-white transition-colors"
             >

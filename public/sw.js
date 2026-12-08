@@ -1,4 +1,4 @@
-const CACHE_NAME = "personal-os-v6";
+const CACHE_NAME = "personal-os-v7";
 const PRECACHE_URLS = [
   "/manifest.json",
   "/icons/icon-192.png",
@@ -106,15 +106,25 @@ self.addEventListener("push", (event) => {
   const badge = typeof payload.badge === "string" ? payload.badge : "/icons/icon-192.png";
 
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      icon,
-      badge,
-      tag,
-      renotify: true,
-      vibrate: [100, 50, 100],
-      data: { url },
-    })
+    Promise.all([
+      self.registration.showNotification(title, {
+        body,
+        icon,
+        badge,
+        tag,
+        renotify: true,
+        vibrate: [100, 50, 100],
+        data: { url },
+      }),
+      self.clients
+        .matchAll({ type: "window", includeUncontrolled: true })
+        .then((clientList) => {
+          for (const client of clientList) {
+            client.postMessage({ type: "PUSH_RECEIVED", tag, title });
+          }
+        })
+        .catch(() => undefined),
+    ])
   );
 });
 
