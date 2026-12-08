@@ -76,8 +76,9 @@ function getHeaderTimeSnapshot(): string {
   const clockLabel = now.toLocaleTimeString("es-ES", {
     hour: "2-digit",
     minute: "2-digit",
+    hour12: false,
   });
-  return `${greeting}::${dateLabel}::${clockLabel}::${getLocalDateKey(now)}::${now.getTime()}`;
+  return `${greeting}::${dateLabel}::${clockLabel}::${getLocalDateKey(now)}`;
 }
 
 function formatEventTimeRange(ev: CalendarEventItem): string {
@@ -140,12 +141,15 @@ export function HomeWorkspace() {
   const timeSnapshot = useSyncExternalStore(
     subscribeClock,
     getHeaderTimeSnapshot,
-    () => "Hola::Hoy::::::0",
+    () => "Hola::Hoy::::",
   );
-  const [greeting, formattedDate, clockLabel, clientDateKey, nowMsRaw] =
-    timeSnapshot.split("::");
+  const [greeting, formattedDate, clockLabel, clientDateKey] = timeSnapshot.split("::");
   const todayKey = clientDateKey || getLocalDateKey();
-  const nowMs = Number(nowMsRaw) || 0;
+  const nowMs = useMemo(() => {
+    if (!clientDateKey || !clockLabel) return 0;
+    const parsed = new Date(`${clientDateKey}T${clockLabel}:00`).getTime();
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }, [clientDateKey, clockLabel]);
 
   const [intentInput, setIntentInput] = useState("");
   const [googleSummary, setGoogleSummary] = useState<GoogleSummaryResponse | null>(null);
