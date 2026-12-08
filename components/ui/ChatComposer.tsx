@@ -15,6 +15,10 @@ import {
   processDraftFile,
   type DraftAttachment,
 } from "@/lib/ai-attachments";
+import {
+  GoogleDriveIcon,
+  GoogleDrivePickerModal,
+} from "@/components/ui/GoogleDrivePickerModal";
 import { cn, formatBytes } from "@/lib/utils";
 
 interface ChatComposerProps {
@@ -53,6 +57,7 @@ export function ChatComposer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [driveOpen, setDriveOpen] = useState(false);
 
   async function ingestFiles(files: File[]) {
     if (files.length === 0) return;
@@ -170,7 +175,10 @@ export function ChatComposer({
 
               <div className="min-w-0">
                 <div className="text-[11px] font-medium text-label truncate">{draft.name}</div>
-                <div className="text-[10px] text-label-3 tabular-nums">{formatBytes(draft.size)}</div>
+                <div className="text-[10px] text-label-3 tabular-nums truncate">
+                  {formatBytes(draft.size)}
+                  {draft.source === "google_drive" ? " · Drive" : ""}
+                </div>
               </div>
 
               <button
@@ -210,7 +218,7 @@ export function ChatComposer({
           type="button"
           disabled={disabled || streaming || processing}
           onClick={() => fileInputRef.current?.click()}
-          title="Adjuntar imágenes (PNG, JPG, WebP) o archivos (PDF, TXT, MD, CSV)"
+          title="Adjuntar desde el dispositivo (imágenes, PDF, Word, texto)"
           aria-label="Adjuntar archivo"
           className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-label-3 hover:text-label hover:bg-white/[0.06] disabled:opacity-40 transition-colors"
         >
@@ -219,6 +227,24 @@ export function ChatComposer({
           ) : (
             <Paperclip className="w-4 h-4" />
           )}
+        </button>
+
+        <button
+          type="button"
+          disabled={disabled || streaming || processing}
+          onClick={() => {
+            onError?.(null);
+            if (drafts.length >= maxFiles) {
+              onError?.(`Máximo ${maxFiles} archivos por mensaje.`);
+              return;
+            }
+            setDriveOpen(true);
+          }}
+          title="Agregar fotos o archivos de Google Drive"
+          aria-label="Agregar desde Google Drive"
+          className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-label-3 hover:text-label hover:bg-white/[0.06] disabled:opacity-40 transition-colors"
+        >
+          <GoogleDriveIcon className="w-4 h-4" />
         </button>
 
         <textarea
@@ -259,6 +285,16 @@ export function ChatComposer({
           </button>
         )}
       </form>
+
+      <GoogleDrivePickerModal
+        open={driveOpen}
+        onClose={() => setDriveOpen(false)}
+        maxSelect={Math.max(1, maxFiles - drafts.length)}
+        onImport={(imported) => {
+          onError?.(null);
+          onDraftsChange((prev) => [...prev, ...imported].slice(0, maxFiles));
+        }}
+      />
     </div>
   );
 }

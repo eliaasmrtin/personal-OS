@@ -14,6 +14,7 @@ interface ModelSelectorProps {
   disabled?: boolean;
   variant?: "pill" | "panel";
   align?: "left" | "right";
+  placement?: "bottom" | "top";
 }
 
 const THINKING_OPTIONS: ReadonlyArray<{
@@ -56,6 +57,7 @@ export function ModelSelector({
   disabled = false,
   variant = "pill",
   align,
+  placement = "bottom",
 }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -199,8 +201,12 @@ export function ModelSelector({
       {open && (
         <div
           className={cn(
-            "absolute z-50 mt-1.5 w-[min(320px,calc(100vw-2rem))] rounded-2xl bg-elevated/95 backdrop-blur-xl border border-white/[0.12] shadow-2xl overflow-hidden",
-            variant === "panel" ? "top-[42px]" : "top-full",
+            "absolute z-50 w-[min(320px,calc(100vw-2rem))] rounded-2xl bg-elevated/95 backdrop-blur-xl border border-white/[0.12] shadow-2xl overflow-hidden",
+            placement === "top"
+              ? "bottom-full mb-1.5"
+              : variant === "panel"
+                ? "top-[42px] mt-1.5"
+                : "top-full mt-1.5",
             effectiveAlign === "right" ? "right-0" : "left-0",
           )}
         >

@@ -24,6 +24,7 @@ import { previewFSRSRatings } from "@/lib/fsrs";
 import { flashcardTypeLabel } from "@/lib/remnote-parser";
 import type { Repository } from "@/lib/storage";
 import type {
+  ChatMessage,
   Flashcard,
   FlashcardPatch,
   FlashcardPriority,
@@ -34,6 +35,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { FlashcardContent } from "./FlashcardContent";
 import { FlashcardModal } from "./FlashcardModal";
+import { FlashcardTutor } from "./FlashcardTutor";
 import { ImageOcclusionView } from "./ImageOcclusionView";
 import { SubjectIcon } from "./subject-catalog";
 
@@ -170,6 +172,18 @@ export function ReviewSession({
     easy: 0,
   });
   const [liveStats, setLiveStats] = useState<StudyStats>(stats);
+  const [tutorThreads, setTutorThreads] = useState<Record<string, ChatMessage[]>>({});
+  const [tutorFocusSignal, setTutorFocusSignal] = useState(0);
+
+  const handleTutorMessagesChange = useCallback(
+    (cardId: string, updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      setTutorThreads((prev) => ({
+        ...prev,
+        [cardId]: updater(prev[cardId] ?? []),
+      }));
+    },
+    [],
+  );
 
   const currentCard = queue[0] ?? null;
 
@@ -353,6 +367,12 @@ export function ReviewSession({
       if (e.key.toLowerCase() === "b" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         toggleScratchpad();
+        return;
+      }
+
+      if (e.key.toLowerCase() === "t" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setTutorFocusSignal((n) => n + 1);
         return;
       }
 
@@ -801,7 +821,7 @@ export function ReviewSession({
                   })}
                 </div>
                 <div className="text-center text-[11.5px] text-label-3 hidden sm:flex items-center justify-center gap-3">
-                  <span>Atajos: 1–4 valorar · Espacio Bien · B Borrador · Z Deshacer · S Posponer 1d</span>
+                  <span>Atajos: 1–4 valorar · Espacio Bien · B Borrador · T Tutor · Z Deshacer · S Posponer 1d</span>
                   <button
                     type="button"
                     onClick={() => setRevealed(false)}
@@ -816,6 +836,18 @@ export function ReviewSession({
           </div>
         </div>
       </main>
+
+      {/* Tutor IA integrado estilo RemNote */}
+      <FlashcardTutor
+        repo={repo}
+        card={currentCard}
+        subjectName={currentSubject?.name}
+        revealed={revealed}
+        scratchpadText={scratchpadText}
+        messages={tutorThreads[currentCard.id] ?? []}
+        onMessagesChange={handleTutorMessagesChange}
+        focusSignal={tutorFocusSignal}
+      />
 
       {/* Modal de edición sobre la marcha */}
       <FlashcardModal

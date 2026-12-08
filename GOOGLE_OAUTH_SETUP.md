@@ -1,6 +1,6 @@
-# Configuración de Google OAuth 2.0 (Calendar + Gmail) en Modo Prueba
+# Configuración de Google OAuth 2.0 (Calendar + Gmail + Drive) en Modo Prueba
 
-Esta guía te permite conectar **tu propia cuenta de Gmail y Google Calendar** en **Personal OS** gratis, en ~3 minutos y **sin pasar por el proceso de verificación pública de Google** (usando el estado **Prueba / Testing** con tu cuenta como usuario de prueba).
+Esta guía te permite conectar **tu propia cuenta de Gmail, Google Calendar y Google Drive** en **Personal OS** gratis, en ~3 minutos y **sin pasar por el proceso de verificación pública de Google** (usando el estado **Prueba / Testing** con tu cuenta como usuario de prueba).
 
 ---
 
@@ -12,12 +12,13 @@ Esta guía te permite conectar **tu propia cuenta de Gmail y Google Calendar** e
 
 ---
 
-## 2. Habilitar las APIs de Calendar y Gmail
+## 2. Habilitar las APIs de Calendar, Gmail y Drive
 
-En el menú izquierdo (**APIs y servicios → Biblioteca**), busca y pulsa **Habilitar** en estas dos APIs:
+En el menú izquierdo (**APIs y servicios → Biblioteca**), busca y pulsa **Habilitar** en estas tres APIs:
 
 1. **Google Calendar API**
 2. **Gmail API**
+3. **Google Drive API**
 
 ---
 
@@ -29,10 +30,11 @@ En el menú izquierdo (**APIs y servicios → Biblioteca**), busca y pulsa **Hab
    - **Nombre de la aplicación**: `Personal OS`
    - **Correo de asistencia**: tu propio Gmail
    - **Correo del desarrollador**: tu propio Gmail
-4. Ve a **Acceso a datos → Añadir o quitar permisos (Scopes)** y añade exactamente estos 3 permisos:
+4. Ve a **Acceso a datos → Añadir o quitar permisos (Scopes)** y añade exactamente estos 4 permisos:
    - `https://www.googleapis.com/auth/calendar.events`
    - `https://www.googleapis.com/auth/gmail.readonly`
    - `https://www.googleapis.com/auth/gmail.modify`
+   - `https://www.googleapis.com/auth/drive.readonly`
 5. Ve a **Público** y asegúrate de que el estado de publicación sea **Prueba (Testing)** (viene así por defecto, **no** pulses "Publicar aplicación").
 6. En **Usuarios de prueba (Test users)**, pulsa **+ Añadir usuarios** y escribe **tu propia dirección de Gmail** (la cuenta que vas a conectar).
 

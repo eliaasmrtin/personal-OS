@@ -11,15 +11,20 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { cookies } from "next/headers";
+import { sanitizeNextPath } from "./access-gate";
+
+export const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 
 export const GOOGLE_OAUTH_SCOPES = [
   "https://www.googleapis.com/auth/calendar.events",
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.modify",
+  GOOGLE_DRIVE_SCOPE,
 ] as const;
 
 export const GOOGLE_TOKEN_COOKIE = "pos_google_tokens";
 export const GOOGLE_STATE_COOKIE = "pos_google_oauth_state";
+export const GOOGLE_NEXT_COOKIE = "pos_google_oauth_next";
 const COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 export interface GoogleTokenSession {
@@ -27,6 +32,16 @@ export interface GoogleTokenSession {
   refreshToken?: string;
   expiresAt: number;
   email: string | null;
+  scopes?: string[];
+}
+
+function parseScopeString(raw?: string | null): string[] | undefined {
+  if (!raw || typeof raw !== "string") return undefined;
+  const list = raw
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return list.length > 0 ? Array.from(new Set(list)) : undefined;
 }
 
 export function isGoogleOAuthConfigured(): boolean {
@@ -135,6 +150,9 @@ function decryptSession(token: string): GoogleTokenSession | null {
       refreshToken: parsed.refreshToken,
       expiresAt: parsed.expiresAt,
       email: parsed.email ?? null,
+      scopes: Array.isArray(parsed.scopes)
+        ? parsed.scopes.filter((s): s is string => typeof s === "string" && s.length > 0)
+        : undefined,
     };
   } catch {
     return null;
@@ -182,6 +200,26 @@ export async function consumeOAuthStateCookie(): Promise<string | null> {
   return val;
 }
 
+export async function setOAuthNextCookie(nextPath: string): Promise<void> {
+  const safe = sanitizeNextPath(nextPath);
+  const store = await cookies();
+  store.set(GOOGLE_NEXT_COOKIE, safe, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 600,
+  });
+}
+
+export async function consumeOAuthNextCookie(fallback = "/agenda"): Promise<string> {
+  const store = await cookies();
+  const raw = store.get(GOOGLE_NEXT_COOKIE)?.value ?? null;
+  if (raw) store.delete(GOOGLE_NEXT_COOKIE);
+  if (!raw) return fallback;
+  return sanitizeNextPath(raw);
+}
+
 export async function exchangeCodeForTokens(params: {
   code: string;
   redirectUri: string;
@@ -189,6 +227,7 @@ export async function exchangeCodeForTokens(params: {
   accessToken: string;
   refreshToken?: string;
   expiresAt: number;
+  scopes?: string[];
 }> {
   const { clientId, clientSecret } = getGoogleClientConfig();
   const body = new URLSearchParams({
@@ -214,6 +253,7 @@ export async function exchangeCodeForTokens(params: {
     access_token?: string;
     refresh_token?: string;
     expires_in?: number;
+    scope?: string;
   };
   if (!data.access_token) {
     throw new Error("Google no devolvió access_token.");
@@ -223,12 +263,14 @@ export async function exchangeCodeForTokens(params: {
     accessToken: data.access_token,
     refreshToken: data.refresh_token,
     expiresAt: Date.now() + (data.expires_in ?? 3600) * 1000,
+    scopes: parseScopeString(data.scope),
   };
 }
 
 export async function getValidGoogleAccessToken(): Promise<{
   accessToken: string;
   email: string | null;
+  scopes?: string[];
 } | null> {
   if (!isGoogleOAuthConfigured()) return null;
   const session = await readGoogleSession();
@@ -236,7 +278,11 @@ export async function getValidGoogleAccessToken(): Promise<{
 
   // Token aún válido (margen de 60 s)
   if (session.expiresAt > Date.now() + 60_000) {
-    return { accessToken: session.accessToken, email: session.email };
+    return {
+      accessToken: session.accessToken,
+      email: session.email,
+      scopes: session.scopes,
+    };
   }
 
   if (!session.refreshToken) {
@@ -270,6 +316,7 @@ export async function getValidGoogleAccessToken(): Promise<{
       access_token?: string;
       refresh_token?: string;
       expires_in?: number;
+      scope?: string;
     };
 
     if (!data.access_token) {
@@ -282,12 +329,50 @@ export async function getValidGoogleAccessToken(): Promise<{
       refreshToken: data.refresh_token ?? session.refreshToken,
       expiresAt: Date.now() + (data.expires_in ?? 3600) * 1000,
       email: session.email,
+      scopes: parseScopeString(data.scope) ?? session.scopes,
     };
     await writeGoogleSession(updated);
-    return { accessToken: updated.accessToken, email: updated.email };
+    return {
+      accessToken: updated.accessToken,
+      email: updated.email,
+      scopes: updated.scopes,
+    };
   } catch {
     return null;
   }
+}
+
+export async function fetchGoogleTokenScopes(accessToken: string): Promise<string[] | null> {
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/tokeninfo", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ access_token: accessToken }).toString(),
+      signal: AbortSignal.timeout(4_000),
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { scope?: string };
+    return parseScopeString(data.scope) ?? [];
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveHasGoogleDriveScope(session: {
+  accessToken: string;
+  scopes?: string[];
+}): Promise<boolean> {
+  if (Array.isArray(session.scopes)) {
+    return session.scopes.includes(GOOGLE_DRIVE_SCOPE);
+  }
+  const scopes = await fetchGoogleTokenScopes(session.accessToken);
+  if (!scopes) return false;
+  const current = await readGoogleSession();
+  if (current && current.accessToken === session.accessToken) {
+    await writeGoogleSession({ ...current, scopes }).catch(() => undefined);
+  }
+  return scopes.includes(GOOGLE_DRIVE_SCOPE);
 }
 
 export async function revokeGoogleTokenBestEffort(token: string): Promise<void> {

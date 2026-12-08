@@ -13,15 +13,26 @@ interface ChatMessageAttachmentsProps {
 
 export function ChatMessageAttachments({ attachments, repo }: ChatMessageAttachmentsProps) {
   const [openingId, setOpeningId] = useState<string | null>(null);
-  const [lightbox, setLightbox] = useState<{ url: string; name: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    url: string;
+    name: string;
+    externalUrl?: string;
+  } | null>(null);
 
   if (!attachments || attachments.length === 0) return null;
 
   async function resolveUrl(att: ChatAttachmentMeta): Promise<string | null> {
     if (att.storagePath && repo) {
-      return repo.getChatAttachmentUrl(att.storagePath);
+      try {
+        return await repo.getChatAttachmentUrl(att.storagePath);
+      } catch {
+        if (att.externalUrl) return att.externalUrl;
+      }
     }
-    return att.previewDataUrl ?? null;
+    if (att.kind === "image" && att.previewDataUrl) {
+      return att.previewDataUrl;
+    }
+    return att.externalUrl ?? att.previewDataUrl ?? null;
   }
 
   async function handleOpen(att: ChatAttachmentMeta) {
@@ -30,13 +41,13 @@ export function ChatMessageAttachments({ attachments, repo }: ChatMessageAttachm
       const url = await resolveUrl(att);
       if (!url) return;
       if (att.kind === "image") {
-        setLightbox({ url, name: att.name });
+        setLightbox({ url, name: att.name, externalUrl: att.externalUrl });
       } else {
         window.open(url, "_blank", "noopener,noreferrer");
       }
     } catch {
       if (att.kind === "image" && att.previewDataUrl) {
-        setLightbox({ url: att.previewDataUrl, name: att.name });
+        setLightbox({ url: att.previewDataUrl, name: att.name, externalUrl: att.externalUrl });
       }
     } finally {
       setOpeningId(null);
@@ -78,16 +89,23 @@ export function ChatMessageAttachments({ attachments, repo }: ChatMessageAttachm
             );
           }
 
+          const canOpen = Boolean((att.storagePath && repo) || att.externalUrl);
           return (
             <button
               key={att.id}
               type="button"
-              disabled={!att.storagePath || !repo || isOpening}
+              disabled={!canOpen || isOpening}
               onClick={() => void handleOpen(att)}
-              title={att.storagePath ? `Abrir ${att.name}` : att.name}
+              title={
+                att.externalUrl
+                  ? `Abrir ${att.name} en Google Drive`
+                  : att.storagePath
+                    ? `Abrir ${att.name}`
+                    : att.name
+              }
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-lg bg-surface/90 border border-white/[0.1] px-2 py-1 text-[11px] text-label-2 max-w-[210px] transition-colors",
-                att.storagePath && repo && "hover:border-accent/50 hover:text-label",
+                canOpen && "hover:border-accent/50 hover:text-label",
               )}
             >
               {isOpening ? (
@@ -101,7 +119,7 @@ export function ChatMessageAttachments({ attachments, repo }: ChatMessageAttachm
               <span className="text-[10px] text-label-3 shrink-0 tabular-nums">
                 {formatBytes(att.size)}
               </span>
-              {att.storagePath && repo && <ExternalLink className="w-2.5 h-2.5 text-label-3 shrink-0" />}
+              {canOpen && <ExternalLink className="w-2.5 h-2.5 text-label-3 shrink-0" />}
             </button>
           );
         })}
@@ -133,7 +151,20 @@ export function ChatMessageAttachments({ attachments, repo }: ChatMessageAttachm
               alt={lightbox.name}
               className="max-w-full max-h-[80vh] rounded-xl border border-white/[0.1] object-contain shadow-2xl"
             />
-            <span className="text-[12px] text-label-2">{lightbox.name}</span>
+            <div className="flex items-center gap-3">
+              <span className="text-[12px] text-label-2">{lightbox.name}</span>
+              {lightbox.externalUrl && (
+                <a
+                  href={lightbox.externalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:text-accent-hover transition-colors"
+                >
+                  <span>Abrir en Google Drive</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
           </div>
         </div>
       )}

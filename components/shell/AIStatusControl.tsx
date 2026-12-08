@@ -425,7 +425,7 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
             </div>
           </div>
 
-          {/* Estado Google Calendar + Gmail */}
+          {/* Estado Google Calendar + Gmail + Drive */}
           <div className="rounded-xl bg-surface border border-white/[0.07] px-3.5 py-2.5 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <span
@@ -437,11 +437,13 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
               <CalendarDays className="w-3.5 h-3.5 text-label-3 shrink-0" />
               <div className="min-w-0">
                 <div className="text-[12.5px] font-medium text-label truncate">
-                  Google (Calendar + Gmail)
+                  Google (Calendar + Gmail + Drive)
                 </div>
                 <div className="text-[11px] text-label-3 truncate">
                   {googleStatus?.connected
-                    ? googleStatus.email || "Sesión conectada"
+                    ? googleStatus.driveEnabled === false
+                      ? `${googleStatus.email || "Conectado"} · falta autorizar Drive`
+                      : googleStatus.email || "Sesión conectada"
                     : googleStatus?.oauthConfigured
                       ? "OAuth listo · pendiente de conectar"
                       : "Modo Demo activo (sin credenciales OAuth)"}
@@ -449,14 +451,24 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
               </div>
             </div>
 
-            <Link
-              href="/agenda"
-              onClick={() => setOpen(false)}
-              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:text-accent-hover shrink-0"
-            >
-              <span>Abrir</span>
-              <ArrowRight className="w-3 h-3" />
-            </Link>
+            {googleStatus?.connected && googleStatus.driveEnabled === false ? (
+              <a
+                href="/api/google/auth?next=/agenda"
+                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-sys-orange hover:underline shrink-0"
+              >
+                <span>Autorizar Drive</span>
+                <ArrowRight className="w-3 h-3" />
+              </a>
+            ) : (
+              <Link
+                href="/agenda"
+                onClick={() => setOpen(false)}
+                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:text-accent-hover shrink-0"
+              >
+                <span>Abrir</span>
+                <ArrowRight className="w-3 h-3" />
+              </Link>
+            )}
           </div>
 
           {/* Cerrar sesión */}

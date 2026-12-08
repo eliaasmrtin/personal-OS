@@ -2,6 +2,12 @@ import "server-only";
 import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
 import { extractBearerToken } from "./access-gate";
 import type { AIAttachment } from "./ai";
+import {
+  downloadOrExportDriveFile,
+  GoogleDriveApiError,
+  isValidDriveFileId,
+} from "./google-api";
+import { getValidGoogleAccessToken } from "./google-auth";
 import { getAuthenticatedUser } from "./supabase-admin";
 import type { AIIncomingAttachment } from "./types";
 
@@ -94,11 +100,80 @@ export async function resolveIncomingAttachments(
   const textContextBlocks: string[] = [];
 
   let cachedAuth: { user: User; client: SupabaseClient } | null = null;
+  let cachedGoogleSession: { accessToken: string; email: string | null } | null = null;
 
   for (const item of incoming.slice(0, 10)) {
     if (!item || typeof item !== "object") continue;
     const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : "archivo";
     const mimeType = typeof item.mimeType === "string" ? item.mimeType.trim() : "";
+
+    // 0. Archivo referenciado directamente desde Google Drive (p. ej. > 2,5-3,6 MB)
+    if (typeof item.driveFileId === "string" && item.driveFileId.trim()) {
+      const driveFileId = item.driveFileId.trim();
+      if (!isValidDriveFileId(driveFileId)) {
+        throw new AttachmentResolveError(`Identificador de Drive inválido para "${name}".`, 400);
+      }
+
+      if (!cachedGoogleSession) {
+        cachedGoogleSession = await getValidGoogleAccessToken();
+      }
+      if (!cachedGoogleSession) {
+        throw new AttachmentResolveError(
+          `Tu sesión de Google ha expirado. Vuelve a conectar Google Drive para enviar "${name}".`,
+          401,
+        );
+      }
+
+      try {
+        const downloaded = await downloadOrExportDriveFile(
+          cachedGoogleSession.accessToken,
+          driveFileId,
+          {
+            maxBytes: MAX_SERVER_ATTACHMENT_BYTES,
+            preferPlainTextForGoogleDoc: true,
+          },
+        );
+
+        if (downloaded.kind === "text") {
+          let text: string;
+          const lower = downloaded.name.toLowerCase();
+          if (
+            lower.endsWith(".docx") ||
+            downloaded.mimeType ===
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          ) {
+            const mammothMod = await import("mammoth");
+            const mammoth = (mammothMod.default ?? mammothMod) as typeof mammothMod;
+            const extracted = await mammoth.extractRawText({ buffer: downloaded.buffer });
+            text = extracted.value;
+          } else {
+            text = downloaded.buffer.toString("utf8");
+          }
+          textContextBlocks.push(formatTextAttachmentBlock(downloaded.name || name, text));
+        } else {
+          binaryAttachments.push({
+            kind: downloaded.kind === "image" ? "image" : "pdf",
+            name: downloaded.name || name,
+            mimeType:
+              downloaded.kind === "image"
+                ? downloaded.mimeType || mimeType || "image/png"
+                : "application/pdf",
+            base64: downloaded.buffer.toString("base64"),
+          });
+        }
+      } catch (err) {
+        if (err instanceof GoogleDriveApiError) {
+          throw new AttachmentResolveError(err.message, err.status);
+        }
+        throw new AttachmentResolveError(
+          err instanceof Error
+            ? err.message
+            : `No se pudo descargar "${name}" desde Google Drive.`,
+          400,
+        );
+      }
+      continue;
+    }
 
     // 1. Archivo alojado en Supabase Storage (archivos > 2,5 MB)
     if (typeof item.storagePath === "string" && item.storagePath.trim()) {

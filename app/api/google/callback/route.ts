@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { getGmailProfile } from "@/lib/google-api";
 import {
+  consumeOAuthNextCookie,
   consumeOAuthStateCookie,
   exchangeCodeForTokens,
   getGoogleClientConfig,
   isGoogleOAuthConfigured,
+  readGoogleSession,
   verifySignedOAuthState,
   writeGoogleSession,
 } from "@/lib/google-auth";
@@ -12,18 +14,29 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function buildRedirectUrl(origin: string, nextPath: string, params: Record<string, string>) {
+  const target = new URL(nextPath, origin);
+  for (const [k, v] of Object.entries(params)) {
+    target.searchParams.set(k, v);
+  }
+  return target;
+}
+
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const origin = url.origin;
+  const nextPath = await consumeOAuthNextCookie("/agenda");
 
   if (!isGoogleOAuthConfigured()) {
-    return NextResponse.redirect(new URL("/agenda?google_error=not_configured", origin));
+    return NextResponse.redirect(
+      buildRedirectUrl(origin, nextPath, { google_error: "not_configured" }),
+    );
   }
 
   const oauthErr = url.searchParams.get("error");
   if (oauthErr) {
     return NextResponse.redirect(
-      new URL(`/agenda?google_error=${encodeURIComponent(oauthErr)}`, origin),
+      buildRedirectUrl(origin, nextPath, { google_error: oauthErr }),
     );
   }
 
@@ -32,23 +45,31 @@ export async function GET(req: Request) {
   const expectedState = await consumeOAuthStateCookie();
 
   if (!code || !state || !expectedState || !verifySignedOAuthState(state, expectedState)) {
-    return NextResponse.redirect(new URL("/agenda?google_error=invalid_state", origin));
+    return NextResponse.redirect(
+      buildRedirectUrl(origin, nextPath, { google_error: "invalid_state" }),
+    );
   }
 
   try {
     const { redirectUri } = getGoogleClientConfig(req);
     const tokens = await exchangeCodeForTokens({ code, redirectUri });
     const email = await getGmailProfile(tokens.accessToken).catch(() => null);
+    const existing = tokens.refreshToken ? null : await readGoogleSession().catch(() => null);
 
     await writeGoogleSession({
       accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
+      refreshToken: tokens.refreshToken ?? existing?.refreshToken,
       expiresAt: tokens.expiresAt,
-      email,
+      email: email ?? existing?.email ?? null,
+      scopes: tokens.scopes,
     });
 
-    return NextResponse.redirect(new URL("/agenda?google_connected=1", origin));
+    return NextResponse.redirect(
+      buildRedirectUrl(origin, nextPath, { google_connected: "1" }),
+    );
   } catch {
-    return NextResponse.redirect(new URL("/agenda?google_error=oauth_exchange_failed", origin));
+    return NextResponse.redirect(
+      buildRedirectUrl(origin, nextPath, { google_error: "oauth_exchange_failed" }),
+    );
   }
 }

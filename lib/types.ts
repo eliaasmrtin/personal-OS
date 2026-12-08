@@ -213,6 +213,8 @@ export interface ChatAttachmentMeta {
   storagePath?: string;
   previewDataUrl?: string;
   textPreview?: string;
+  externalUrl?: string;
+  source?: "local" | "google_drive";
 }
 
 export interface AIIncomingAttachment {
@@ -223,6 +225,7 @@ export interface AIIncomingAttachment {
   base64?: string;
   textContent?: string;
   storagePath?: string;
+  driveFileId?: string;
 }
 
 export interface AIConversation {
@@ -929,6 +932,31 @@ export interface GoogleConnectionStatus {
   oauthConfigured: boolean;
   connected: boolean;
   email: string | null;
+  driveEnabled?: boolean;
+}
+
+export type DriveFilterMode = "recent" | "photos" | "docs" | "drive" | "shared";
+
+export interface GoogleDriveItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  isFolder: boolean;
+  isGoogleDoc: boolean;
+  supported: boolean;
+  attachmentKind: ChatAttachmentKind | null;
+  size: number | null;
+  modifiedTime: string | null;
+  hasThumbnail: boolean;
+  iconLink?: string;
+  webViewLink?: string;
+  targetId?: string;
+  targetMimeType?: string;
+}
+
+export interface GoogleDriveListResponse {
+  items: GoogleDriveItem[];
+  nextPageToken: string | null;
 }
 
 export interface GoogleSummaryResponse {
@@ -1123,6 +1151,36 @@ export interface FlashcardsAIResponse {
   model?: string;
   modelId?: string;
   thinkingLevel?: AIThinkingLevel;
+}
+
+export interface FlashcardTutorRequestBody {
+  messages: { role: ChatRole; content: string }[];
+  card: {
+    id: string;
+    cardType: FlashcardType;
+    front: string;
+    back: string;
+    parentContext?: string;
+    tags?: string[];
+    state?: FlashcardState;
+    reps?: number;
+    lapses?: number;
+    imageOcclusion?: {
+      mode: OcclusionMode;
+      targetGroup: number;
+      caption?: string;
+      labels?: string[];
+    };
+  };
+  revealed: boolean;
+  scratchpadText?: string;
+  subjectName?: string;
+  note?: { title: string; content: string } | null;
+  attachments?: AIIncomingAttachment[];
+  reasoning?: AIReasoningMode;
+  modelId?: string;
+  thinkingLevel?: AIThinkingLevel;
+  memories?: AIMemoryContextItem[];
 }
 
 // -----------------------------------------------------------------------------

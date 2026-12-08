@@ -465,23 +465,25 @@ export function FinanceAIPanel({
         </div>
       )}
 
-      {/* Acciones rápidas en 1 clic */}
-      <div className="px-3 py-2.5 border-b border-white/[0.06] space-y-1.5">
-        <div className="text-[10.5px] font-mono uppercase tracking-wider text-label-3 mb-1">
-          Consultas rápidas
+      {/* Acciones rápidas en 1 clic (solo antes del primer mensaje) */}
+      {messages.length === 0 && (
+        <div className="px-3 py-2.5 border-b border-white/[0.06] space-y-1.5">
+          <div className="text-[10.5px] font-mono uppercase tracking-wider text-label-3 mb-1">
+            Consultas rápidas
+          </div>
+          {FINANCE_QUICK_ACTIONS.map((qa) => (
+            <button
+              key={qa.id}
+              type="button"
+              disabled={streaming}
+              onClick={() => sendMessage(qa.userText, { action: qa.id, label: qa.label })}
+              className="w-full rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.13] disabled:opacity-40 px-2.5 py-2 text-left text-[11.5px] font-medium text-label-2 hover:text-label transition-colors leading-snug"
+            >
+              {qa.label}
+            </button>
+          ))}
         </div>
-        {FINANCE_QUICK_ACTIONS.map((qa) => (
-          <button
-            key={qa.id}
-            type="button"
-            disabled={streaming}
-            onClick={() => sendMessage(qa.userText, { action: qa.id, label: qa.label })}
-            className="w-full rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.13] disabled:opacity-40 px-2.5 py-2 text-left text-[11.5px] font-medium text-label-2 hover:text-label transition-colors leading-snug"
-          >
-            {qa.label}
-          </button>
-        ))}
-      </div>
+      )}
 
       {/* Historial */}
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3">

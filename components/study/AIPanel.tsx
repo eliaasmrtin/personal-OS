@@ -711,32 +711,34 @@ export function AIPanel({
         )}
       </div>
 
-      {/* Acciones rápidas en 1 clic */}
-      <div className="px-3 py-2.5 border-b border-white/[0.06] grid grid-cols-2 gap-1.5">
-        {QUICK_ACTIONS.map((qa) => {
-          const canRun =
-            qa.id === "grade_attempt"
-              ? Boolean(note || selectedPdf || selection.trim() || drafts.length > 0 || input.trim())
-              : Boolean(note || selectedPdf);
-          return (
-            <button
-              key={qa.id}
-              type="button"
-              disabled={streaming || !canRun}
-              onClick={() =>
-                sendMessage(
-                  qa.id === "grade_attempt" && input.trim() ? input.trim() : qa.userText,
-                  { action: qa.id, label: qa.label },
-                )
-              }
-              title={qa.label}
-              className="rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.13] disabled:opacity-40 disabled:pointer-events-none px-2.5 py-2 text-left text-[11.5px] font-medium text-label-2 hover:text-label transition-colors leading-snug"
-            >
-              {qa.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Acciones rápidas en 1 clic (solo antes del primer mensaje) */}
+      {messages.length === 0 && (
+        <div className="px-3 py-2.5 border-b border-white/[0.06] grid grid-cols-2 gap-1.5">
+          {QUICK_ACTIONS.map((qa) => {
+            const canRun =
+              qa.id === "grade_attempt"
+                ? Boolean(note || selectedPdf || selection.trim() || drafts.length > 0 || input.trim())
+                : Boolean(note || selectedPdf);
+            return (
+              <button
+                key={qa.id}
+                type="button"
+                disabled={streaming || !canRun}
+                onClick={() =>
+                  sendMessage(
+                    qa.id === "grade_attempt" && input.trim() ? input.trim() : qa.userText,
+                    { action: qa.id, label: qa.label },
+                  )
+                }
+                title={qa.label}
+                className="rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.13] disabled:opacity-40 disabled:pointer-events-none px-2.5 py-2 text-left text-[11.5px] font-medium text-label-2 hover:text-label transition-colors leading-snug"
+              >
+                {qa.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Historial de consulta */}
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3">

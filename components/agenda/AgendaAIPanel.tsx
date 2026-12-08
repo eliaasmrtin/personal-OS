@@ -501,20 +501,22 @@ export function AgendaAIPanel({
         {focusedEmail && <span className="truncate max-w-[110px] text-accent">1 abierto</span>}
       </div>
 
-      {/* Acciones rápidas en 1 clic */}
-      <div className="px-3 py-2.5 border-b border-white/[0.06] space-y-1.5">
-        {WORKSPACE_QUICK_ACTIONS.map((qa) => (
-          <button
-            key={qa.id}
-            type="button"
-            disabled={streaming}
-            onClick={() => void sendMessage(qa.prompt, { action: qa.id, label: qa.label })}
-            className="w-full rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.13] disabled:opacity-40 px-2.5 py-2 text-left text-[11.5px] font-medium text-label-2 hover:text-label transition-colors leading-snug"
-          >
-            {qa.label}
-          </button>
-        ))}
-      </div>
+      {/* Acciones rápidas en 1 clic (solo antes del primer mensaje) */}
+      {messages.length === 0 && (
+        <div className="px-3 py-2.5 border-b border-white/[0.06] space-y-1.5">
+          {WORKSPACE_QUICK_ACTIONS.map((qa) => (
+            <button
+              key={qa.id}
+              type="button"
+              disabled={streaming}
+              onClick={() => void sendMessage(qa.prompt, { action: qa.id, label: qa.label })}
+              className="w-full rounded-lg bg-surface hover:bg-elevated border border-white/[0.07] hover:border-white/[0.13] disabled:opacity-40 px-2.5 py-2 text-left text-[11.5px] font-medium text-label-2 hover:text-label transition-colors leading-snug"
+            >
+              {qa.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Conversación */}
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-3">

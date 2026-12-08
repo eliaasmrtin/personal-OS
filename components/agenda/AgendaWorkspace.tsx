@@ -695,7 +695,7 @@ export function AgendaWorkspace() {
                   </div>
                   <p className="text-[12.5px] text-label-2 leading-relaxed">
                     {status.oauthConfigured
-                      ? "Vincula Google Calendar y Gmail con una sola cuenta para ver eventos reales, crear bloques y resumir tu bandeja."
+                      ? "Vincula Google Calendar, Gmail y Drive con una sola cuenta para ver eventos, resumir correos y adjuntar fotos o archivos en cualquier chat."
                       : "Puedes activar los datos de ejemplo para probar el calendario, el triaje de correo y la IA desde ahora mismo."}
                   </p>
                 </div>
@@ -867,7 +867,7 @@ export function AgendaWorkspace() {
         open={setupGuideOpen}
         onClose={() => setSetupGuideOpen(false)}
         title="Configurar Google OAuth 2.0"
-        subtitle="Necesitas añadir tus credenciales en .env.local para conectar Gmail y Calendar."
+        subtitle="Necesitas añadir tus credenciales en .env.local para conectar Gmail, Calendar y Drive."
       >
         <div className="space-y-3.5 text-[13px] text-label-2 leading-relaxed">
           <p>
