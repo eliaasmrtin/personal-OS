@@ -25,7 +25,6 @@ import type {
   FinanceAIRequestBody,
 } from "@/lib/types";
 import {
-  mediaItemsToAttachments,
   useChatDraftPersistence,
   usePersistentChat,
 } from "@/lib/use-persistent-chat";
@@ -349,8 +348,7 @@ export function FinanceAIPanel({
         await persistAssistantReply({
           conversationId: activeConvId,
           content: assistantReply,
-          attachments:
-            collectedMedia.length > 0 ? mediaItemsToAttachments(collectedMedia) : undefined,
+          media: collectedMedia.length > 0 ? collectedMedia : undefined,
           modelUsed: resolvedModelUsed,
         }).catch(() => undefined);
       }

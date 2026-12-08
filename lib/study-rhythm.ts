@@ -48,7 +48,7 @@ export const STUDY_ENERGY_META: Record<StudyEnergyMode, StudyEnergyMeta> = {
 
 export const STUDY_ENERGY_KEY = "pos:study-energy-mode";
 export const EXAM_SHIELD_KEY = "pos:exam-shield";
-const STUDY_RHYTHM_EVENT = "pos:study-rhythm-change";
+export const STUDY_RHYTHM_EVENT = "pos:study-rhythm-change";
 
 function isValidEnergyMode(value: unknown): value is StudyEnergyMode {
   return value === "light" || value === "normal" || value === "deep";
@@ -69,6 +69,10 @@ export function setStudyEnergyMode(mode: StudyEnergyMode): void {
   try {
     window.localStorage.setItem(STUDY_ENERGY_KEY, mode);
     window.dispatchEvent(new Event(STUDY_RHYTHM_EVENT));
+    window.localStorage.setItem("pos:setting-ts:study_rhythm", String(Date.now()));
+    window.dispatchEvent(
+      new CustomEvent("pos:user-setting-dirty", { detail: { key: "study_rhythm" } }),
+    );
   } catch {
     // ignore storage errors
   }
@@ -88,6 +92,10 @@ export function setExamShield(enabled: boolean): void {
   try {
     window.localStorage.setItem(EXAM_SHIELD_KEY, enabled ? "1" : "0");
     window.dispatchEvent(new Event(STUDY_RHYTHM_EVENT));
+    window.localStorage.setItem("pos:setting-ts:study_rhythm", String(Date.now()));
+    window.dispatchEvent(
+      new CustomEvent("pos:user-setting-dirty", { detail: { key: "study_rhythm" } }),
+    );
   } catch {
     // ignore storage errors
   }

@@ -22,6 +22,8 @@ import {
   MACRO_RADAR_ITEMS,
 } from "@/lib/finance-catalog";
 import { ensureFinanceSeed } from "@/lib/finance-seed";
+import { pullUserSettingsFromCloud } from "@/lib/user-settings-sync";
+import { dispatchOpenStorageModal } from "@/lib/shell-events";
 import {
   FINANCE_STATE_KEY,
   readStoredState,
@@ -113,6 +115,7 @@ export function FinanceWorkspace() {
       setErrorBanner(null);
       try {
         await ensureFinanceSeed(activeRepo);
+        void pullUserSettingsFromCloud(activeRepo);
         const [accList, posList, txList] = await Promise.all([
           activeRepo.listAccounts(),
           activeRepo.listPositions(),
@@ -233,7 +236,7 @@ export function FinanceWorkspace() {
       eurUsd: quotesData?.fx.eurUsd,
       filterLabel,
     });
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalDateKey();
     downloadText(csv, `personal-os-economia-${today}.csv`, "text/csv;charset=utf-8");
   }
 
@@ -664,17 +667,27 @@ export function FinanceWorkspace() {
           </div>
           <h1 className="text-lg font-semibold text-label">Conecta tu cuenta de Supabase</h1>
           <p className="text-[13.5px] text-label-2 leading-relaxed">
-            Inicia sesión desde la barra lateral izquierda para sincronizar tu economía, o continúa
-            con almacenamiento local.
+            Inicia sesión para sincronizar tu economía entre dispositivos, o continúa con
+            almacenamiento local.
           </p>
-          <button
-            type="button"
-            onClick={useLocalFallback}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-elevated hover:bg-elevated-2 border border-white/[0.09] px-4 py-2 text-[13.5px] font-medium text-label transition-colors"
-          >
-            <HardDrive className="w-4 h-4 text-label-2" />
-            <span>Usar almacenamiento local ahora</span>
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => dispatchOpenStorageModal()}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-accent hover:bg-accent-hover px-4 py-2 text-[13.5px] font-medium text-white transition-colors"
+            >
+              <Cloud className="w-4 h-4" />
+              <span>Iniciar sesión en Supabase</span>
+            </button>
+            <button
+              type="button"
+              onClick={useLocalFallback}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-elevated hover:bg-elevated-2 border border-white/[0.09] px-4 py-2 text-[13.5px] font-medium text-label transition-colors"
+            >
+              <HardDrive className="w-4 h-4 text-label-2" />
+              <span>Usar almacenamiento local ahora</span>
+            </button>
+          </div>
         </div>
       </div>
     );

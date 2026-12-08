@@ -5,9 +5,24 @@
 import type {
   AIPdfAnnotationDraft,
   AIPdfAnnotationUpdate,
+  PdfAnnotation,
+  PdfAnnotationsDoc,
   PdfAnnotationSummary,
+  PdfShapeAnnotation,
+  PdfStrokeAnnotation,
+  PdfStrokePoint,
+  PdfTextAnnotation,
 } from "./types";
 import { nowIso, uid } from "./utils";
+
+export type {
+  PdfAnnotation,
+  PdfAnnotationsDoc,
+  PdfShapeAnnotation,
+  PdfStrokeAnnotation,
+  PdfTextAnnotation,
+};
+export type StrokePoint = PdfStrokePoint;
 
 export type PdfTool =
   | "hand"
@@ -19,64 +34,6 @@ export type PdfTool =
   | "ellipse"
   | "text"
   | "eraser";
-
-export interface StrokePoint {
-  /** Coordenada X normalizada (0..1) respecto al ancho de la página. */
-  x: number;
-  /** Coordenada Y normalizada (0..1) respecto al alto de la página. */
-  y: number;
-  /** Presión del lápiz (0..1). */
-  p: number;
-}
-
-export interface PdfStrokeAnnotation {
-  id: string;
-  kind: "stroke";
-  tool: "pen" | "highlighter";
-  color: string;
-  /** Grosor en milésimas (1/1000) del ancho de página. */
-  size: number;
-  opacity: number;
-  pressureEnabled: boolean;
-  points: StrokePoint[];
-}
-
-export interface PdfShapeAnnotation {
-  id: string;
-  kind: "shape";
-  shape: "line" | "arrow" | "rect" | "ellipse";
-  color: string;
-  /** Grosor en milésimas (1/1000) del ancho de página. */
-  size: number;
-  fill?: boolean;
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-}
-
-export interface PdfTextAnnotation {
-  id: string;
-  kind: "text";
-  color: string;
-  /** Tamaño tipográfico en milésimas (1/1000) del ancho de página. */
-  fontSize: number;
-  x: number;
-  y: number;
-  /** Ancho opcional del cuadro de texto normalizado respecto al ancho de página. */
-  width?: number;
-  text: string;
-  bg?: boolean;
-}
-
-export type PdfAnnotation = PdfStrokeAnnotation | PdfShapeAnnotation | PdfTextAnnotation;
-
-export interface PdfAnnotationsDoc {
-  pdfId: string;
-  /** Claves 1-based ("1", "2", ...). */
-  pages: Record<string, PdfAnnotation[]>;
-  updatedAt: string;
-}
 
 export const PEN_COLORS = [
   "#111827",
@@ -185,6 +142,39 @@ export async function deletePdfAnnotations(pdfId: string): Promise<void> {
   } catch {
     // ignore
   }
+}
+
+export async function listAllLocalPdfAnnotations(): Promise<PdfAnnotationsDoc[]> {
+  try {
+    const db = await openAnnotationsDb();
+    return await new Promise<PdfAnnotationsDoc[]>((resolve) => {
+      const tx = db.transaction(ANNOTATIONS_STORE, "readonly");
+      const req = tx.objectStore(ANNOTATIONS_STORE).getAll();
+      req.onsuccess = () => {
+        const list = Array.isArray(req.result) ? (req.result as PdfAnnotationsDoc[]) : [];
+        resolve(list.filter((d) => d && typeof d.pdfId === "string" && d.pages));
+      };
+      req.onerror = () => resolve([]);
+      tx.oncomplete = () => db.close();
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function mergePdfAnnotationsDocs(
+  localDoc: PdfAnnotationsDoc,
+  remoteDoc: PdfAnnotationsDoc | null,
+): { doc: PdfAnnotationsDoc; source: "local" | "remote" } {
+  if (!remoteDoc) return { doc: localDoc, source: "local" };
+  const localCount = countTotalAnnotations(localDoc);
+  const remoteCount = countTotalAnnotations(remoteDoc);
+  if (localCount === 0 && remoteCount > 0) return { doc: remoteDoc, source: "remote" };
+  if (remoteCount === 0 && localCount > 0) return { doc: localDoc, source: "local" };
+  const localMs = Date.parse(localDoc.updatedAt || "0") || 0;
+  const remoteMs = Date.parse(remoteDoc.updatedAt || "0") || 0;
+  if (remoteMs > localMs) return { doc: remoteDoc, source: "remote" };
+  return { doc: localDoc, source: "local" };
 }
 
 export function countTotalAnnotations(doc: PdfAnnotationsDoc): number {

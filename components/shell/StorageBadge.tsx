@@ -1,15 +1,36 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { Cloud, Download, FileText, HardDrive, LoaderCircle, Lock, LogOut, Mail } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  Cloud,
+  CloudUpload,
+  Download,
+  FileText,
+  HardDrive,
+  LoaderCircle,
+  Lock,
+  LogOut,
+  Mail,
+  RefreshCw,
+  Upload,
+} from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import {
   exportFullBackup,
   exportStudyMarkdownBundle,
   getLastBackupAt,
+  importFullBackup,
   LAST_BACKUP_EVENT,
+  migrateLocalToSupabase,
   resolveActiveRepository,
 } from "@/lib/backup";
+import {
+  flushOfflineQueue,
+  getCachedOfflineQueueCount,
+  listOfflineMutations,
+  OFFLINE_QUEUE_EVENT,
+} from "@/lib/offline-queue";
+import { OPEN_STORAGE_MODAL_EVENT } from "@/lib/shell-events";
 import { isSupabaseConfigured } from "@/lib/storage";
 import { getSupabase } from "@/lib/supabase-client";
 import { cn, formatRelative } from "@/lib/utils";
@@ -23,6 +44,15 @@ function subscribeBackup(cb: () => void) {
   };
 }
 
+function subscribeOfflineCount(cb: () => void) {
+  window.addEventListener("storage", cb);
+  window.addEventListener(OFFLINE_QUEUE_EVENT, cb);
+  return () => {
+    window.removeEventListener("storage", cb);
+    window.removeEventListener(OFFLINE_QUEUE_EVENT, cb);
+  };
+}
+
 export function StorageBadge({ collapsed }: { collapsed: boolean }) {
   const supabaseOn = isSupabaseConfigured();
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -33,10 +63,37 @@ export function StorageBadge({ collapsed }: { collapsed: boolean }) {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [exportingKind, setExportingKind] = useState<"json" | "md" | null>(null);
+  const [exportingKind, setExportingKind] = useState<"json" | "md" | "import" | "migrate" | null>(
+    null,
+  );
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
 
   const lastBackupAt = useSyncExternalStore(subscribeBackup, getLastBackupAt, () => null);
+  const pendingOfflineCount = useSyncExternalStore(
+    subscribeOfflineCount,
+    getCachedOfflineQueueCount,
+    () => 0,
+  );
+
+  useEffect(() => {
+    void listOfflineMutations().then((items) => {
+      if (items.length !== getCachedOfflineQueueCount()) {
+        try {
+          window.localStorage.setItem("pos:offline-queue-count", String(items.length));
+          window.dispatchEvent(new CustomEvent(OFFLINE_QUEUE_EVENT, { detail: { count: items.length } }));
+        } catch {
+          // ignore
+        }
+      }
+    });
+  }, [modalOpen]);
+
+  useEffect(() => {
+    const onOpen = () => setModalOpen(true);
+    window.addEventListener(OPEN_STORAGE_MODAL_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_STORAGE_MODAL_EVENT, onOpen);
+  }, []);
 
   useEffect(() => {
     if (!supabaseOn) return;
@@ -130,6 +187,77 @@ export function StorageBadge({ collapsed }: { collapsed: boolean }) {
     }
   }
 
+  async function handleImportJsonFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || exportingKind) return;
+    setExportingKind("import");
+    setBackupNotice(null);
+    try {
+      const text = await file.text();
+      const repo = await resolveActiveRepository();
+      const { created } = await importFullBackup(repo, text);
+      setBackupNotice(
+        `Backup restaurado: +${created.subjects} asignaturas, +${created.notes} apuntes, +${created.flashcards} flashcards, +${created.exams} exámenes y +${created.transactions} movimientos.`,
+      );
+    } catch (err) {
+      setBackupNotice(
+        err instanceof Error ? err.message : "No se pudo restaurar el archivo de backup.",
+      );
+    } finally {
+      setExportingKind(null);
+    }
+  }
+
+  async function handleMigrateLocalToCloud() {
+    if (exportingKind) return;
+    setExportingKind("migrate");
+    setBackupNotice(null);
+    try {
+      const repo = await resolveActiveRepository();
+      const { created } = await migrateLocalToSupabase(repo);
+      setBackupNotice(
+        `Migración completada: +${created.subjects} asignaturas, +${created.notes} apuntes, +${created.pdfs} PDFs, +${created.pdfAnnotations} anotaciones PDF y +${created.flashcards} flashcards subidas a Supabase.`,
+      );
+    } catch (err) {
+      setBackupNotice(
+        err instanceof Error ? err.message : "No se pudieron subir los datos locales.",
+      );
+    } finally {
+      setExportingKind(null);
+    }
+  }
+
+  async function handleFlushOffline() {
+    if (exportingKind) return;
+    setExportingKind("migrate");
+    setBackupNotice(null);
+    try {
+      const repo = await resolveActiveRepository();
+      if (repo.kind !== "supabase") {
+        setBackupNotice("Inicia sesión en Supabase para sincronizar cambios pendientes.");
+        return;
+      }
+      const maybeSync = repo as unknown as {
+        flushPending?: () => Promise<{ synced: number; remaining: number }>;
+      };
+      const res = maybeSync.flushPending
+        ? await maybeSync.flushPending()
+        : await flushOfflineQueue(repo);
+      setBackupNotice(
+        res.remaining === 0
+          ? `Sincronizados ${res.synced} cambio(s) pendiente(s) con la nube.`
+          : `Sincronizados ${res.synced}; aún quedan ${res.remaining} pendientes (revisa tu conexión).`,
+      );
+    } catch (err) {
+      setBackupNotice(
+        err instanceof Error ? err.message : "No se pudo sincronizar la cola offline.",
+      );
+    } finally {
+      setExportingKind(null);
+    }
+  }
+
   return (
     <>
       <button
@@ -156,8 +284,18 @@ export function StorageBadge({ collapsed }: { collapsed: boolean }) {
           <HardDrive className="w-3.5 h-3.5 shrink-0 text-label-3" />
         )}
         {!collapsed && (
-          <span className="truncate">
-            {supabaseOn ? (userEmail ? userEmail : "Supabase") : "Local · Backup"}
+          <span className="flex-1 flex items-center justify-between gap-1.5 min-w-0">
+            <span className="truncate">
+              {supabaseOn ? (userEmail ? userEmail : "Supabase") : "Local · Backup"}
+            </span>
+            {pendingOfflineCount > 0 && (
+              <span
+                title={`${pendingOfflineCount} cambio(s) pendiente(s) de sincronizar`}
+                className="shrink-0 rounded-full bg-sys-orange/20 text-sys-orange px-1.5 py-0 text-[10px] font-mono tabular-nums"
+              >
+                {pendingOfflineCount}
+              </span>
+            )}
           </span>
         )}
       </button>
@@ -180,9 +318,40 @@ export function StorageBadge({ collapsed }: { collapsed: boolean }) {
               {userEmail ? (
                 <div className="space-y-3">
                   <div className="rounded-lg bg-surface border border-white/[0.07] p-3.5 text-[13px] text-label-2">
-                    Tus asignaturas, apuntes, flashcards, exámenes y finanzas están sincronizados con
-                    tu proyecto de Supabase.
+                    Tus asignaturas, apuntes, flashcards, exámenes, anotaciones PDF y finanzas están
+                    sincronizados con tu proyecto de Supabase.
                   </div>
+                  {pendingOfflineCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={exportingKind !== null}
+                      onClick={() => void handleFlushOffline()}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sys-orange/15 hover:bg-sys-orange/25 border border-sys-orange/30 disabled:opacity-50 px-4 py-2 text-[12.5px] font-medium text-sys-orange transition-colors"
+                    >
+                      {exportingKind === "migrate" ? (
+                        <LoaderCircle className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-4 h-4" />
+                      )}
+                      <span>
+                        Sincronizar {pendingOfflineCount} cambio{pendingOfflineCount === 1 ? "" : "s"}{" "}
+                        offline pendiente{pendingOfflineCount === 1 ? "" : "s"}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={exportingKind !== null}
+                    onClick={() => void handleMigrateLocalToCloud()}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-surface hover:bg-elevated border border-white/[0.09] disabled:opacity-50 px-4 py-2 text-[12.5px] font-medium text-label transition-colors"
+                  >
+                    {exportingKind === "migrate" ? (
+                      <LoaderCircle className="w-4 h-4 animate-spin text-accent" />
+                    ) : (
+                      <CloudUpload className="w-4 h-4 text-accent" />
+                    )}
+                    <span>Subir datos locales (IndexedDB) a la nube</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleSignOut}
@@ -295,35 +464,63 @@ export function StorageBadge({ collapsed }: { collapsed: boolean }) {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
                 type="button"
                 disabled={exportingKind !== null}
                 onClick={() => void handleExportJson()}
-                className="inline-flex items-center justify-center gap-2 rounded-lg bg-surface hover:bg-elevated border border-white/[0.09] disabled:opacity-50 px-3.5 py-2.5 text-[12.5px] font-medium text-label transition-colors"
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-surface hover:bg-elevated border border-white/[0.09] disabled:opacity-50 px-3 py-2.5 text-[12px] font-medium text-label transition-colors"
               >
                 {exportingKind === "json" ? (
-                  <LoaderCircle className="w-4 h-4 animate-spin text-accent" />
+                  <LoaderCircle className="w-4 h-4 animate-spin text-accent shrink-0" />
                 ) : (
-                  <Download className="w-4 h-4 text-accent" />
+                  <Download className="w-4 h-4 text-accent shrink-0" />
                 )}
-                <span>Exportar backup (.json)</span>
+                <span>Exportar (.json)</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={exportingKind !== null}
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-surface hover:bg-elevated border border-white/[0.09] disabled:opacity-50 px-3 py-2.5 text-[12px] font-medium text-label transition-colors"
+              >
+                {exportingKind === "import" ? (
+                  <LoaderCircle className="w-4 h-4 animate-spin text-sys-green shrink-0" />
+                ) : (
+                  <Upload className="w-4 h-4 text-sys-green shrink-0" />
+                )}
+                <span>Restaurar (.json)</span>
               </button>
 
               <button
                 type="button"
                 disabled={exportingKind !== null}
                 onClick={() => void handleExportMarkdown()}
-                className="inline-flex items-center justify-center gap-2 rounded-lg bg-surface hover:bg-elevated border border-white/[0.09] disabled:opacity-50 px-3.5 py-2.5 text-[12.5px] font-medium text-label transition-colors"
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-surface hover:bg-elevated border border-white/[0.09] disabled:opacity-50 px-3 py-2.5 text-[12px] font-medium text-label transition-colors"
               >
                 {exportingKind === "md" ? (
-                  <LoaderCircle className="w-4 h-4 animate-spin text-sys-purple" />
+                  <LoaderCircle className="w-4 h-4 animate-spin text-sys-purple shrink-0" />
                 ) : (
-                  <FileText className="w-4 h-4 text-sys-purple" />
+                  <FileText className="w-4 h-4 text-sys-purple shrink-0" />
                 )}
-                <span>Apuntes en Markdown</span>
+                <span>Apuntes (.md)</span>
               </button>
             </div>
+
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleImportJsonFile(e)}
+              className="hidden"
+            />
+
+            <p className="text-[11px] text-label-3 leading-relaxed">
+              El respaldo JSON incluye apuntes, carpetas, flashcards, exámenes, anotaciones PDF,
+              economía, memorias, chats y preferencias (los archivos PDF binarios e imágenes viven en
+              Storage/IndexedDB y se migran con el botón de la nube).
+            </p>
 
             {backupNotice && (
               <p className="text-[12px] text-label-2 leading-relaxed">{backupNotice}</p>

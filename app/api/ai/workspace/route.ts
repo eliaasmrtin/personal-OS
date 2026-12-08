@@ -8,13 +8,14 @@ import {
 } from "@/lib/agenda-prompts";
 import {
   AIRateLimitError,
-  checkAndConsumeAIQuota,
+  checkAndConsumeAIQuotaDistributed,
   completeChat,
   getAIProvider,
   sanitizeAIErrorMessage,
   toNDJSONStream,
   type AIMessage,
 } from "@/lib/ai";
+import { DEFAULT_APP_TIMEZONE, getZonedDateKey, isValidIanaTimeZone } from "@/lib/utils";
 import { tryHandleWorkspaceDataTool, WORKSPACE_DATA_TOOLS } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
@@ -127,8 +128,9 @@ export async function POST(req: Request) {
 
   const mode = body.mode ?? "chat";
   const now = new Date();
-  const todayIso = now.toISOString().slice(0, 10);
-  const weekday = new Intl.DateTimeFormat("es-ES", { weekday: "long" }).format(now);
+  const timeZone = isValidIanaTimeZone(body.timeZone) ? body.timeZone.trim() : DEFAULT_APP_TIMEZONE;
+  const todayIso = getZonedDateKey(now, timeZone);
+  const weekday = new Intl.DateTimeFormat("es-ES", { weekday: "long", timeZone }).format(now);
   const events = Array.isArray(body.events) ? body.events : [];
   const emails = Array.isArray(body.emails) ? body.emails : [];
   const memories = await loadUserMemoriesForRequest(req, body.memories);
@@ -143,7 +145,7 @@ export async function POST(req: Request) {
     }
 
     try {
-      checkAndConsumeAIQuota();
+      await checkAndConsumeAIQuotaDistributed();
       const parseSystem = memoryReadonlyBlock
         ? `${PARSE_EVENT_SYSTEM_PROMPT}\n\n${memoryReadonlyBlock}`
         : PARSE_EVENT_SYSTEM_PROMPT;
@@ -218,7 +220,7 @@ export async function POST(req: Request) {
     }
 
     try {
-      checkAndConsumeAIQuota();
+      await checkAndConsumeAIQuotaDistributed();
     } catch (err) {
       if (err instanceof AIRateLimitError) {
         return NextResponse.json(
@@ -269,7 +271,7 @@ export async function POST(req: Request) {
     }
 
     try {
-      checkAndConsumeAIQuota();
+      await checkAndConsumeAIQuotaDistributed();
     } catch (err) {
       if (err instanceof AIRateLimitError) {
         return NextResponse.json(
@@ -383,7 +385,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    checkAndConsumeAIQuota();
+    await checkAndConsumeAIQuotaDistributed();
   } catch (err) {
     if (err instanceof AIRateLimitError) {
       return NextResponse.json(

@@ -630,6 +630,100 @@ drop policy if exists "ai_attachments_delete_own" on storage.objects;
 create policy "ai_attachments_delete_own" on storage.objects
   for delete using (bucket_id = 'ai-attachments' and (storage.foldername(name))[1] = auth.uid()::text);
 
+-- =============================================================================
+-- Fase 7 · Anotaciones de PDF, Preferencias Sincronizadas y Cuota IA Diaria
+-- =============================================================================
+
+create table if not exists public.pdf_annotations (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  pdf_id      uuid not null references public.pdf_documents (id) on delete cascade,
+  pages       jsonb not null default '{}'::jsonb,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  unique (user_id, pdf_id)
+);
+
+create index if not exists pdf_annotations_user_pdf_idx
+  on public.pdf_annotations (user_id, pdf_id);
+
+drop trigger if exists pdf_annotations_updated_at on public.pdf_annotations;
+create trigger pdf_annotations_updated_at
+  before update on public.pdf_annotations
+  for each row execute function public.set_updated_at();
+
+alter table public.pdf_annotations enable row level security;
+
+drop policy if exists "pdf_annotations_owner" on public.pdf_annotations;
+create policy "pdf_annotations_owner" on public.pdf_annotations
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+create table if not exists public.user_settings (
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  key         text not null check (key in ('dca_plan', 'flashcard_priorities', 'study_rhythm')),
+  value       jsonb not null default '{}'::jsonb,
+  updated_at  timestamptz not null default now(),
+  primary key (user_id, key)
+);
+
+drop trigger if exists user_settings_updated_at on public.user_settings;
+create trigger user_settings_updated_at
+  before update on public.user_settings
+  for each row execute function public.set_updated_at();
+
+alter table public.user_settings enable row level security;
+
+drop policy if exists "user_settings_owner" on public.user_settings;
+create policy "user_settings_owner" on public.user_settings
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+create table if not exists public.ai_usage_daily (
+  date_key      date primary key,
+  request_count integer not null default 0,
+  updated_at    timestamptz not null default now()
+);
+
+drop trigger if exists ai_usage_daily_updated_at on public.ai_usage_daily;
+create trigger ai_usage_daily_updated_at
+  before update on public.ai_usage_daily
+  for each row execute function public.set_updated_at();
+
+alter table public.ai_usage_daily enable row level security;
+
+create or replace function public.increment_ai_usage_daily(p_date date, p_max integer)
+returns table(allowed boolean, current_count integer)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  insert into public.ai_usage_daily (date_key, request_count)
+  values (p_date, 0)
+  on conflict (date_key) do nothing;
+
+  update public.ai_usage_daily
+  set request_count = public.ai_usage_daily.request_count + 1
+  where public.ai_usage_daily.date_key = p_date
+    and public.ai_usage_daily.request_count < p_max
+  returning public.ai_usage_daily.request_count into v_count;
+
+  if v_count is not null then
+    return query select true, v_count;
+  end if;
+
+  select public.ai_usage_daily.request_count into v_count
+  from public.ai_usage_daily
+  where public.ai_usage_daily.date_key = p_date;
+
+  return query select false, coalesce(v_count, p_max);
+end;
+$$;
+
+revoke all on function public.increment_ai_usage_daily(date, integer) from public, anon, authenticated;
+grant execute on function public.increment_ai_usage_daily(date, integer) to service_role;
+
 -- -----------------------------------------------------------------------------
 -- Permisos explícitos para roles de PostgREST (proyectos Supabase con grants restringidos)
 -- -----------------------------------------------------------------------------
@@ -639,6 +733,7 @@ grant select, insert, update, delete on table
   public.study_folders,
   public.notes,
   public.pdf_documents,
+  public.pdf_annotations,
   public.accounts,
   public.portfolio_positions,
   public.transactions,
@@ -652,6 +747,8 @@ grant select, insert, update, delete on table
   public.notification_preferences,
   public.ai_memories,
   public.ai_conversations,
-  public.ai_messages
+  public.ai_messages,
+  public.user_settings
   to authenticated, service_role;
+grant select, insert, update, delete on table public.ai_usage_daily to service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;

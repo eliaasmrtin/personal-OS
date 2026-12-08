@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import {
   AIRateLimitError,
-  checkAndConsumeAIQuota,
+  checkAndConsumeAIQuotaDistributed,
   getAIProvider,
   sanitizeAIErrorMessage,
   toNDJSONStream,
   type AIMessage,
 } from "@/lib/ai";
+import { getZonedDateKey } from "@/lib/utils";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
@@ -127,7 +128,7 @@ export async function POST(req: Request) {
 
   const contextBlocks: string[] = [
     FLASHCARD_TUTOR_SYSTEM_PROMPT,
-    `Fecha actual: ${new Date().toISOString().slice(0, 10)}`,
+    `Fecha actual: ${getZonedDateKey()}`,
     `<tarjeta_actual>\n${cardLines.join("\n")}\n</tarjeta_actual>`,
   ];
 
@@ -158,7 +159,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    checkAndConsumeAIQuota();
+    await checkAndConsumeAIQuotaDistributed();
   } catch (err) {
     if (err instanceof AIRateLimitError) {
       return NextResponse.json(

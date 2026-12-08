@@ -162,7 +162,10 @@ export function HomeWorkspace() {
   const fetchSummary = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
     try {
-      const res = await fetch("/api/google/summary", { cache: "no-store" });
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid";
+      const res = await fetch(`/api/google/summary?tz=${encodeURIComponent(tz)}`, {
+        cache: "no-store",
+      });
       if (res.ok) {
         const data = (await res.json()) as GoogleSummaryResponse;
         setGoogleSummary(data);
@@ -179,7 +182,10 @@ export function HomeWorkspace() {
     let active = true;
 
     async function loadAll() {
-      const summaryPromise = fetch("/api/google/summary", { cache: "no-store" })
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid";
+      const summaryPromise = fetch(`/api/google/summary?tz=${encodeURIComponent(tz)}`, {
+        cache: "no-store",
+      })
         .then((res) => (res.ok ? (res.json() as Promise<GoogleSummaryResponse>) : null))
         .catch(() => null);
 

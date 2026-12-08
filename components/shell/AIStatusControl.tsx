@@ -20,6 +20,7 @@ import { AI_LAST_USED_EVENT, AI_LAST_USED_STORAGE_KEY } from "@/lib/ai-client";
 import { AI_MEMORIES_UPDATED_EVENT } from "@/lib/ai-memory";
 import { useAIPreferences } from "@/lib/ai-preferences";
 import { dispatchOpenFileSearch } from "@/lib/file-search";
+import { OPEN_AI_MEMORY_EVENT, OPEN_AI_STATUS_EVENT } from "@/lib/shell-events";
 import { getRepository } from "@/lib/storage";
 import type {
   AILastUsedInfo,
@@ -124,15 +125,29 @@ export function AIStatusControl({ variant, collapsed = false }: AIStatusControlP
     const onMemoryUpdated = () => {
       void fetchMemoryCount();
     };
+    const onOpenStatus = () => {
+      setOpen(true);
+      void fetchStatus();
+      void fetchMemoryCount();
+      void refreshPrefsStatus();
+    };
+    const onOpenMemory = () => {
+      setMemoryOpen(true);
+      void fetchMemoryCount();
+    };
 
     window.addEventListener(AI_LAST_USED_EVENT, onLastUsed);
     window.addEventListener(AI_MEMORIES_UPDATED_EVENT, onMemoryUpdated);
+    window.addEventListener(OPEN_AI_STATUS_EVENT, onOpenStatus);
+    window.addEventListener(OPEN_AI_MEMORY_EVENT, onOpenMemory);
     return () => {
       active = false;
       window.removeEventListener(AI_LAST_USED_EVENT, onLastUsed);
       window.removeEventListener(AI_MEMORIES_UPDATED_EVENT, onMemoryUpdated);
+      window.removeEventListener(OPEN_AI_STATUS_EVENT, onOpenStatus);
+      window.removeEventListener(OPEN_AI_MEMORY_EVENT, onOpenMemory);
     };
-  }, [fetchStatus, fetchMemoryCount]);
+  }, [fetchStatus, fetchMemoryCount, refreshPrefsStatus]);
 
   function handleOpen() {
     setOpen(true);

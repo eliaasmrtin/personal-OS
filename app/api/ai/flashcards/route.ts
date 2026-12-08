@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   AIRateLimitError,
-  checkAndConsumeAIQuota,
+  checkAndConsumeAIQuotaDistributed,
   getAIProvider,
   sanitizeAIErrorMessage,
   type AIAttachment,
@@ -212,7 +212,7 @@ export async function POST(req: Request) {
   let thinkingLevel = body.thinkingLevel;
 
   try {
-    checkAndConsumeAIQuota();
+    await checkAndConsumeAIQuotaDistributed();
   } catch (err) {
     if (err instanceof AIRateLimitError) {
       return NextResponse.json(

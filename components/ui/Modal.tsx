@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -13,6 +14,8 @@ interface ModalProps {
   maxWidthClass?: string;
 }
 
+const emptySubscribe = () => () => {};
+
 export function Modal({
   open,
   onClose,
@@ -21,6 +24,12 @@ export function Modal({
   children,
   maxWidthClass = "max-w-md",
 }: ModalProps) {
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -30,9 +39,9 @@ export function Modal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || !mounted) return null;
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] px-3 sm:px-4 bg-black/65 backdrop-blur-md animate-fade-in"
       onClick={onClose}
@@ -63,6 +72,7 @@ export function Modal({
         </div>
         <div className="p-5 overflow-y-auto min-h-0">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

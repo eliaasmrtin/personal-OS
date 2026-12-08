@@ -5,6 +5,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DEFAULT_BRIEFING_PREFERENCES } from "./briefing-catalog";
 import { createInitialFSRS, scheduleFSRS } from "./fsrs";
+import {
+  deletePdfAnnotations as deleteLocalPdfAnnotations,
+  listAllLocalPdfAnnotations,
+  loadPdfAnnotations as loadLocalPdfAnnotations,
+  mergePdfAnnotationsDocs,
+  savePdfAnnotations as saveLocalPdfAnnotations,
+} from "./pdf-annotations";
 import type { ParsedFlashcard } from "./remnote-parser";
 import { assertPdf, MAX_CHAT_ATTACHMENT_BYTES, type Repository } from "./storage";
 import { getSupabase } from "./supabase-client";
@@ -46,6 +53,8 @@ import type {
   ImageOcclusionData,
   Note,
   NoteInput,
+  PdfAnnotation,
+  PdfAnnotationsDoc,
   PdfDocument,
   PortfolioPosition,
   PortfolioPositionInput,
@@ -59,6 +68,8 @@ import type {
   TransactionCategory,
   TransactionInput,
   TransactionType,
+  UserSettingKey,
+  UserSettingRecord,
 } from "./types";
 import { getLocalDateKey, nowIso, uid } from "./utils";
 
@@ -397,6 +408,25 @@ const toAIMessageRecord = (r: AIMessageRow): AIMessageRecord => ({
 function check<T>(res: { data: T | null; error: { message: string } | null }): T {
   if (res.error) throw new Error(res.error.message);
   return res.data as T;
+}
+
+function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === "PGRST205" || error.code === "42P01") return true;
+  const msg = error.message || "";
+  return /could not find the table|relation .* does not exist|schema cache/i.test(msg);
+}
+
+interface PdfAnnotationsRow {
+  pdf_id: string;
+  pages: Record<string, PdfAnnotation[]> | null;
+  updated_at: string;
+}
+
+interface UserSettingRow {
+  key: UserSettingKey;
+  value: unknown;
+  updated_at: string;
 }
 
 export class SupabaseRepository implements Repository {
@@ -1481,5 +1511,163 @@ export class SupabaseRepository implements Repository {
       throw new Error(error?.message ?? "No se pudo generar enlace del adjunto.");
     }
     return data.signedUrl;
+  }
+
+  // --- Fase 7 · Anotaciones PDF y preferencias sincronizadas ----------------
+
+  async getPdfAnnotations(pdfId: string): Promise<PdfAnnotationsDoc | null> {
+    const localDoc = await loadLocalPdfAnnotations(pdfId);
+    const { data, error } = await this.sb
+      .from("pdf_annotations")
+      .select("pdf_id, pages, updated_at")
+      .eq("pdf_id", pdfId)
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingTableError(error)) return localDoc;
+      throw new Error(error.message);
+    }
+
+    if (!data) return localDoc;
+
+    const row = data as PdfAnnotationsRow;
+    const remoteDoc: PdfAnnotationsDoc = {
+      pdfId: row.pdf_id,
+      pages: row.pages && typeof row.pages === "object" ? row.pages : {},
+      updatedAt: row.updated_at,
+    };
+    const merged = mergePdfAnnotationsDocs(localDoc, remoteDoc);
+    if (merged.source === "remote") {
+      await saveLocalPdfAnnotations(merged.doc);
+    }
+    return merged.doc;
+  }
+
+  async listAllPdfAnnotations(): Promise<PdfAnnotationsDoc[]> {
+    const { data, error } = await this.sb
+      .from("pdf_annotations")
+      .select("pdf_id, pages, updated_at");
+    if (error) {
+      if (isMissingTableError(error)) {
+        return listAllLocalPdfAnnotations();
+      }
+      throw new Error(error.message);
+    }
+    return ((data ?? []) as PdfAnnotationsRow[]).map((row) => ({
+      pdfId: row.pdf_id,
+      pages: row.pages && typeof row.pages === "object" ? row.pages : {},
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  async savePdfAnnotations(pdfId: string, doc: PdfAnnotationsDoc): Promise<PdfAnnotationsDoc> {
+    const normalized: PdfAnnotationsDoc = {
+      pdfId,
+      pages: doc.pages ?? {},
+      updatedAt: doc.updatedAt || nowIso(),
+    };
+    await saveLocalPdfAnnotations(normalized);
+
+    const { data, error } = await this.sb
+      .from("pdf_annotations")
+      .upsert(
+        {
+          user_id: await this.userId(),
+          pdf_id: pdfId,
+          pages: normalized.pages,
+          updated_at: normalized.updatedAt,
+        },
+        { onConflict: "user_id,pdf_id" },
+      )
+      .select("pdf_id, pages, updated_at")
+      .single();
+
+    if (error) {
+      if (isMissingTableError(error)) return normalized;
+      throw new Error(error.message);
+    }
+
+    const row = data as PdfAnnotationsRow;
+    return {
+      pdfId: row.pdf_id,
+      pages: row.pages && typeof row.pages === "object" ? row.pages : normalized.pages,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async deletePdfAnnotations(pdfId: string): Promise<void> {
+    await deleteLocalPdfAnnotations(pdfId);
+    const { error } = await this.sb.from("pdf_annotations").delete().eq("pdf_id", pdfId);
+    if (error && !isMissingTableError(error)) {
+      throw new Error(error.message);
+    }
+  }
+
+  async getUserSetting<T = unknown>(key: UserSettingKey): Promise<UserSettingRecord<T> | null> {
+    const { data, error } = await this.sb
+      .from("user_settings")
+      .select("key, value, updated_at")
+      .eq("key", key)
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingTableError(error)) return null;
+      throw new Error(error.message);
+    }
+    if (!data) return null;
+    const row = data as UserSettingRow;
+    return {
+      key: row.key,
+      value: row.value as T,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async setUserSetting<T = unknown>(
+    key: UserSettingKey,
+    value: T,
+  ): Promise<UserSettingRecord<T>> {
+    const updatedAt = nowIso();
+    const { data, error } = await this.sb
+      .from("user_settings")
+      .upsert(
+        {
+          user_id: await this.userId(),
+          key,
+          value,
+          updated_at: updatedAt,
+        },
+        { onConflict: "user_id,key" },
+      )
+      .select("key, value, updated_at")
+      .single();
+
+    if (error) {
+      if (isMissingTableError(error)) {
+        return { key, value, updatedAt };
+      }
+      throw new Error(error.message);
+    }
+    const row = data as UserSettingRow;
+    return {
+      key: row.key,
+      value: row.value as T,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async listUserSettings(): Promise<UserSettingRecord[]> {
+    const { data, error } = await this.sb
+      .from("user_settings")
+      .select("key, value, updated_at");
+    if (error) {
+      if (isMissingTableError(error)) return [];
+      throw new Error(error.message);
+    }
+    return ((data ?? []) as UserSettingRow[]).map((row) => ({
+      key: row.key,
+      value: row.value,
+      updatedAt: row.updated_at,
+    }));
   }
 }

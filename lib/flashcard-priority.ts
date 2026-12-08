@@ -78,7 +78,7 @@ export const FLASHCARD_PRIORITY_META: Record<FlashcardPriority, FlashcardPriorit
 
 export const NOTE_PRIORITIES_KEY = "pos:note-flashcard-priorities";
 export const CARD_PRIORITIES_KEY = "pos:card-flashcard-priorities";
-const PRIORITIES_EVENT = "pos:flashcard-priorities-change";
+export const PRIORITIES_EVENT = "pos:flashcard-priorities-change";
 
 const EMPTY_PRIORITY_MAP: Record<string, FlashcardPriority> = {};
 
@@ -115,6 +115,10 @@ export function saveNotePriorities(map: Record<string, FlashcardPriority>): void
   try {
     window.localStorage.setItem(NOTE_PRIORITIES_KEY, JSON.stringify(map));
     window.dispatchEvent(new Event(PRIORITIES_EVENT));
+    window.localStorage.setItem("pos:setting-ts:flashcard_priorities", String(Date.now()));
+    window.dispatchEvent(
+      new CustomEvent("pos:user-setting-dirty", { detail: { key: "flashcard_priorities" } }),
+    );
   } catch {
     // ignore storage errors
   }
@@ -134,6 +138,10 @@ export function saveCardPriorities(map: Record<string, FlashcardPriority>): void
   try {
     window.localStorage.setItem(CARD_PRIORITIES_KEY, JSON.stringify(map));
     window.dispatchEvent(new Event(PRIORITIES_EVENT));
+    window.localStorage.setItem("pos:setting-ts:flashcard_priorities", String(Date.now()));
+    window.dispatchEvent(
+      new CustomEvent("pos:user-setting-dirty", { detail: { key: "flashcard_priorities" } }),
+    );
   } catch {
     // ignore storage errors
   }

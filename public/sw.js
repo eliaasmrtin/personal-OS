@@ -1,6 +1,7 @@
-const CACHE_NAME = "personal-os-v8";
+const CACHE_NAME = "personal-os-v9";
 const PRECACHE_URLS = [
   "/manifest.json",
+  "/offline.html",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/icons/apple-touch-icon.png",
@@ -9,6 +10,7 @@ const PRECACHE_URLS = [
 function isPublicStaticAsset(pathname) {
   return (
     pathname === "/manifest.json" ||
+    pathname === "/offline.html" ||
     pathname === "/favicon.ico" ||
     pathname.startsWith("/icons/") ||
     pathname.startsWith("/_next/static/")
@@ -36,10 +38,20 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
-  if (request.mode === "navigate") return;
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request).catch(async () => {
+        const fallback = await caches.match("/offline.html");
+        return fallback || Response.error();
+      })
+    );
+    return;
+  }
+
   if (
     url.pathname.startsWith("/api/") ||
     url.pathname === "/login" ||

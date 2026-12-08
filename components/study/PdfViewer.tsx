@@ -41,7 +41,6 @@ import {
   mutatePdfAnnotationsPages,
   PEN_COLORS,
   renderAnnotationsToCanvas,
-  savePdfAnnotations,
   summarizePageAnnotations,
   type PdfAnnotation,
   type PdfAnnotationActionPayload,
@@ -195,14 +194,16 @@ function PdfViewerInner({
       try {
         const [b, savedAnns] = await Promise.all([
           repo.getPdfBlob(pdf),
-          loadPdfAnnotations(pdf.id),
+          repo.getPdfAnnotations(pdf.id).catch(() => loadPdfAnnotations(pdf.id)),
         ]);
         if (!active) return;
 
         createdUrl = URL.createObjectURL(b);
         setBlob(b);
         setObjectUrl(createdUrl);
-        setAnnDoc(savedAnns);
+        if (savedAnns) {
+          setAnnDoc(savedAnns);
+        }
 
         const pdfjs = await import("pdfjs-dist");
         if (!active) return;
@@ -238,7 +239,7 @@ function PdfViewerInner({
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       if (dirtyRef.current) {
         dirtyRef.current = false;
-        void savePdfAnnotations(latestAnnDocRef.current);
+        void repo.savePdfAnnotations(pdf.id, latestAnnDocRef.current).catch(() => undefined);
       }
       if (createdUrl) URL.revokeObjectURL(createdUrl);
       if (loadingTask) {
@@ -297,7 +298,7 @@ function PdfViewerInner({
     const flushNow = () => {
       if (dirtyRef.current) {
         dirtyRef.current = false;
-        void savePdfAnnotations(latestAnnDocRef.current);
+        void repo.savePdfAnnotations(pdf.id, latestAnnDocRef.current).catch(() => undefined);
       }
       writeStoredState<PersistedPdfView>(`${PDF_VIEW_PREFIX}${pdf.id}`, {
         page: currentPage,
@@ -313,7 +314,7 @@ function PdfViewerInner({
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", flushNow);
     };
-  }, [pdf.id, currentPage, scale]);
+  }, [repo, pdf.id, currentPage, scale]);
 
   // Medir el ancho visible del visor para expandir el lienzo a toda la zona gris
   useEffect(() => {
@@ -328,18 +329,21 @@ function PdfViewerInner({
     return () => obs.disconnect();
   }, []);
 
-  // Debounce de autoguardado en IndexedDB
-  const scheduleSave = useCallback((nextDoc: PdfAnnotationsDoc) => {
-    latestAnnDocRef.current = nextDoc;
-    dirtyRef.current = true;
-    setSaveState("saving");
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(async () => {
-      dirtyRef.current = false;
-      await savePdfAnnotations(latestAnnDocRef.current);
-      setSaveState("saved");
-    }, 400);
-  }, []);
+  // Debounce de autoguardado (local + Supabase)
+  const scheduleSave = useCallback(
+    (nextDoc: PdfAnnotationsDoc) => {
+      latestAnnDocRef.current = nextDoc;
+      dirtyRef.current = true;
+      setSaveState("saving");
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(async () => {
+        dirtyRef.current = false;
+        await repo.savePdfAnnotations(pdf.id, latestAnnDocRef.current).catch(() => undefined);
+        setSaveState("saved");
+      }, 400);
+    },
+    [repo, pdf.id],
+  );
 
   const applyPagesMutation = useCallback(
     (mutator: (prevPages: Record<string, PdfAnnotation[]>) => Record<string, PdfAnnotation[]>) => {

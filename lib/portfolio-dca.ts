@@ -37,7 +37,7 @@ export interface DcaPlan {
 }
 
 export const DCA_PLAN_STORAGE_KEY = "pos:portfolio-dca-plan";
-const DCA_PLAN_EVENT = "pos:portfolio-dca-change";
+export const DCA_PLAN_EVENT = "pos:portfolio-dca-change";
 
 export const DEFAULT_DCA_PLAN: DcaPlan = {
   startDate: "2026-01-01",
@@ -54,11 +54,10 @@ export const DEFAULT_DCA_PLAN: DcaPlan = {
 let cachedRaw: string | null | undefined;
 let cachedPlan: DcaPlan = DEFAULT_DCA_PLAN;
 
-function sanitizeDcaPlan(raw: string | null): DcaPlan {
-  if (!raw) return DEFAULT_DCA_PLAN;
+export function sanitizeDcaPlanValue(raw: unknown): DcaPlan {
+  if (!raw || typeof raw !== "object") return DEFAULT_DCA_PLAN;
   try {
-    const parsed = JSON.parse(raw) as Partial<DcaPlan> | null;
-    if (!parsed || typeof parsed !== "object") return DEFAULT_DCA_PLAN;
+    const parsed = raw as Partial<DcaPlan>;
 
     const startDate =
       typeof parsed.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.startDate)
@@ -113,6 +112,15 @@ function sanitizeDcaPlan(raw: string | null): DcaPlan {
   }
 }
 
+function sanitizeDcaPlan(raw: string | null): DcaPlan {
+  if (!raw) return DEFAULT_DCA_PLAN;
+  try {
+    return sanitizeDcaPlanValue(JSON.parse(raw));
+  } catch {
+    return DEFAULT_DCA_PLAN;
+  }
+}
+
 export function loadDcaPlan(): DcaPlan {
   if (typeof window === "undefined") return DEFAULT_DCA_PLAN;
   try {
@@ -130,6 +138,10 @@ export function saveDcaPlan(plan: DcaPlan): void {
     cachedPlan = plan;
     window.localStorage.setItem(DCA_PLAN_STORAGE_KEY, serialized);
     window.dispatchEvent(new Event(DCA_PLAN_EVENT));
+    window.localStorage.setItem("pos:setting-ts:dca_plan", String(Date.now()));
+    window.dispatchEvent(
+      new CustomEvent("pos:user-setting-dirty", { detail: { key: "dca_plan" } }),
+    );
   } catch {
     // ignore storage errors
   }

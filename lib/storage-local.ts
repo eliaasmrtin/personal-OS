@@ -4,6 +4,12 @@
  */
 import { DEFAULT_BRIEFING_PREFERENCES } from "./briefing-catalog";
 import { createInitialFSRS, scheduleFSRS } from "./fsrs";
+import {
+  deletePdfAnnotations as deleteLocalPdfAnnotations,
+  listAllLocalPdfAnnotations,
+  loadPdfAnnotations as loadLocalPdfAnnotations,
+  savePdfAnnotations as saveLocalPdfAnnotations,
+} from "./pdf-annotations";
 import type { ParsedFlashcard } from "./remnote-parser";
 import { assertPdf, MAX_CHAT_ATTACHMENT_BYTES, type Repository } from "./storage";
 import type {
@@ -32,6 +38,7 @@ import type {
   FlashcardReview,
   Note,
   NoteInput,
+  PdfAnnotationsDoc,
   PdfDocument,
   PortfolioPosition,
   PortfolioPositionInput,
@@ -43,11 +50,13 @@ import type {
   SyncNoteFlashcardsResult,
   Transaction,
   TransactionInput,
+  UserSettingKey,
+  UserSettingRecord,
 } from "./types";
 import { getLocalDateKey, nowIso, uid } from "./utils";
 
 const DB_NAME = "personal-os";
-const DB_VERSION = 8;
+const DB_VERSION = 9;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 type StoreName =
@@ -69,7 +78,8 @@ type StoreName =
   | "ai_memories"
   | "ai_conversations"
   | "ai_messages"
-  | "ai_attachment_blobs";
+  | "ai_attachment_blobs"
+  | "user_settings";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -134,6 +144,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains("ai_attachment_blobs")) {
         db.createObjectStore("ai_attachment_blobs");
+      }
+      if (!db.objectStoreNames.contains("user_settings")) {
+        db.createObjectStore("user_settings", { keyPath: "key" });
       }
     };
     req.onsuccess = () => {
@@ -1177,5 +1190,51 @@ export class LocalRepository implements Repository {
     const blob = await this.get<Blob>("ai_attachment_blobs", key);
     if (!blob) throw new Error("No se encontró el adjunto en almacenamiento local.");
     return URL.createObjectURL(blob);
+  }
+
+  // --- Fase 7 · Anotaciones PDF y preferencias sincronizadas ----------------
+
+  async getPdfAnnotations(pdfId: string): Promise<PdfAnnotationsDoc | null> {
+    return loadLocalPdfAnnotations(pdfId);
+  }
+
+  async listAllPdfAnnotations(): Promise<PdfAnnotationsDoc[]> {
+    return listAllLocalPdfAnnotations();
+  }
+
+  async savePdfAnnotations(pdfId: string, doc: PdfAnnotationsDoc): Promise<PdfAnnotationsDoc> {
+    const normalized: PdfAnnotationsDoc = {
+      pdfId,
+      pages: doc.pages ?? {},
+      updatedAt: doc.updatedAt || nowIso(),
+    };
+    await saveLocalPdfAnnotations(normalized);
+    return normalized;
+  }
+
+  async deletePdfAnnotations(pdfId: string): Promise<void> {
+    await deleteLocalPdfAnnotations(pdfId);
+  }
+
+  async getUserSetting<T = unknown>(key: UserSettingKey): Promise<UserSettingRecord<T> | null> {
+    const found = await this.get<UserSettingRecord<T>>("user_settings", key);
+    return found ?? null;
+  }
+
+  async setUserSetting<T = unknown>(
+    key: UserSettingKey,
+    value: T,
+  ): Promise<UserSettingRecord<T>> {
+    const record: UserSettingRecord<T> = {
+      key,
+      value,
+      updatedAt: nowIso(),
+    };
+    await this.put("user_settings", record);
+    return record;
+  }
+
+  async listUserSettings(): Promise<UserSettingRecord[]> {
+    return this.getAll<UserSettingRecord>("user_settings");
   }
 }

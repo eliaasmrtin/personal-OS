@@ -3,7 +3,7 @@ import {
   getAIModelCatalog,
   getAIProvider,
   getAIProvidersStatus,
-  getAIUsageStatus,
+  getAIUsageStatusDistributed,
   getDefaultModelId,
   getLastUsedAI,
 } from "@/lib/ai";
@@ -17,7 +17,7 @@ export async function GET() {
   const models = getAIModelCatalog();
   const defaultModelId = getDefaultModelId();
   const vertexConfigured = isVertexConfigured();
-  const usage = getAIUsageStatus();
+  const usage = await getAIUsageStatusDistributed();
 
   try {
     const provider = getAIProvider();

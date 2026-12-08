@@ -1219,3 +1219,65 @@ export interface ExamInput {
 }
 
 export type ExamPatch = Partial<ExamInput>;
+
+// -----------------------------------------------------------------------------
+// Anotaciones sobre PDFs y Preferencias Sincronizadas
+// -----------------------------------------------------------------------------
+
+export interface PdfStrokePoint {
+  x: number;
+  y: number;
+  p: number;
+}
+
+export interface PdfStrokeAnnotation {
+  id: string;
+  kind: "stroke";
+  tool: "pen" | "highlighter";
+  color: string;
+  size: number;
+  opacity: number;
+  pressureEnabled: boolean;
+  points: PdfStrokePoint[];
+}
+
+export interface PdfShapeAnnotation {
+  id: string;
+  kind: "shape";
+  shape: "line" | "arrow" | "rect" | "ellipse";
+  color: string;
+  size: number;
+  fill?: boolean;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface PdfTextAnnotation {
+  id: string;
+  kind: "text";
+  color: string;
+  fontSize: number;
+  x: number;
+  y: number;
+  width?: number;
+  text: string;
+  bg?: boolean;
+}
+
+export type PdfAnnotation = PdfStrokeAnnotation | PdfShapeAnnotation | PdfTextAnnotation;
+
+export interface PdfAnnotationsDoc {
+  pdfId: string;
+  pages: Record<string, PdfAnnotation[]>;
+  updatedAt: string;
+}
+
+export type UserSettingKey = "dca_plan" | "flashcard_priorities" | "study_rhythm";
+
+export interface UserSettingRecord<T = unknown> {
+  key: UserSettingKey;
+  value: T;
+  updatedAt: string;
+}

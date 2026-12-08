@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getGmailUnreadCount, listCalendarEvents, listGmailMessages } from "@/lib/google-api";
 import { getValidGoogleAccessToken, isGoogleOAuthConfigured } from "@/lib/google-auth";
 import type { EmailMessageItem, GoogleSummaryResponse } from "@/lib/types";
+import { DEFAULT_APP_TIMEZONE, getZonedDayBounds, isValidIanaTimeZone } from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,7 +17,7 @@ function sortHighlightedEmails(emails: EmailMessageItem[]): EmailMessageItem[] {
     .slice(0, 6);
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   const oauthConfigured = isGoogleOAuthConfigured();
   const session = await getValidGoogleAccessToken();
 
@@ -32,15 +33,15 @@ export async function GET() {
     return NextResponse.json(body);
   }
 
-  const now = new Date();
-  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-  const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+  const rawTz = new URL(req.url).searchParams.get("tz");
+  const timeZone = isValidIanaTimeZone(rawTz) ? rawTz.trim() : DEFAULT_APP_TIMEZONE;
+  const { timeMin, timeMax } = getZonedDayBounds(new Date(), timeZone);
 
   try {
     const [todayEvents, unreadCount, priorityEmails] = await Promise.all([
       listCalendarEvents(session.accessToken, {
-        timeMin: startOfDay.toISOString(),
-        timeMax: endOfDay.toISOString(),
+        timeMin,
+        timeMax,
         maxResults: 20,
       }).catch(() => []),
       getGmailUnreadCount(session.accessToken).catch(() => 0),

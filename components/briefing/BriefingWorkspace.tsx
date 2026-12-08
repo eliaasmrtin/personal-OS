@@ -31,6 +31,8 @@ import { ensureFinanceSeed } from "@/lib/finance-seed";
 import { isCardDue } from "@/lib/fsrs";
 import { createDemoEmails, createDemoEvents } from "@/lib/google-demo";
 import { ensureSeed } from "@/lib/seed";
+import { pullUserSettingsFromCloud } from "@/lib/user-settings-sync";
+import { dispatchOpenStorageModal } from "@/lib/shell-events";
 import {
   BRIEFING_STATE_KEY,
   readStoredState,
@@ -190,6 +192,7 @@ export function BriefingWorkspace() {
 
       try {
         await Promise.all([ensureSeed(activeRepo), ensureFinanceSeed(activeRepo)]);
+        void pullUserSettingsFromCloud(activeRepo);
 
         const [accList, posList, subjList, lastNote, prefs, cachedBriefing, cardList, examList] =
           await Promise.all([
@@ -228,7 +231,8 @@ export function BriefingWorkspace() {
         } catch {
           // keep default
         }
-        fetch("/api/google/summary", { cache: "no-store" })
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid";
+        fetch(`/api/google/summary?tz=${encodeURIComponent(tz)}`, { cache: "no-store" })
           .then((r) => (r.ok ? r.json() : null))
           .then((data: GoogleSummaryResponse | null) => {
             if (data) setGoogleSummary(data);
@@ -389,17 +393,27 @@ export function BriefingWorkspace() {
           </div>
           <h1 className="text-lg font-semibold text-label">Conecta tu cuenta de Supabase</h1>
           <p className="text-[13.5px] text-label-2 leading-relaxed">
-            Inicia sesión desde la barra lateral izquierda para sincronizar tu briefing, o continúa
-            con almacenamiento local.
+            Inicia sesión para sincronizar tu briefing entre dispositivos, o continúa con
+            almacenamiento local.
           </p>
-          <button
-            type="button"
-            onClick={useLocalFallback}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-elevated hover:bg-elevated-2 border border-white/[0.09] px-4 py-2 text-[13.5px] font-medium text-label transition-colors"
-          >
-            <HardDrive className="w-4 h-4 text-label-2" />
-            <span>Usar almacenamiento local ahora</span>
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => dispatchOpenStorageModal()}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-accent hover:bg-accent-hover px-4 py-2 text-[13.5px] font-medium text-white transition-colors"
+            >
+              <Cloud className="w-4 h-4" />
+              <span>Iniciar sesión en Supabase</span>
+            </button>
+            <button
+              type="button"
+              onClick={useLocalFallback}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-elevated hover:bg-elevated-2 border border-white/[0.09] px-4 py-2 text-[13.5px] font-medium text-label transition-colors"
+            >
+              <HardDrive className="w-4 h-4 text-label-2" />
+              <span>Usar almacenamiento local ahora</span>
+            </button>
+          </div>
         </div>
       </div>
     );

@@ -16,6 +16,8 @@ import type {
   TransactionType,
 } from "./types";
 
+import { getZonedDateKey } from "./utils";
+
 function actionId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
@@ -23,7 +25,7 @@ function actionId(): string {
 }
 
 function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getZonedDateKey();
 }
 
 // =============================================================================

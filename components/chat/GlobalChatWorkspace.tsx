@@ -42,11 +42,10 @@ import type {
   GlobalChatContextToggles,
 } from "@/lib/types";
 import {
-  mediaItemsToAttachments,
   useChatDraftPersistence,
   usePersistentChat,
 } from "@/lib/use-persistent-chat";
-import { cn, formatRelative, uid } from "@/lib/utils";
+import { cn, formatRelative, getLocalDateKey, uid } from "@/lib/utils";
 
 const CONTEXT_TOGGLES_KEY = "pos:global-chat-context";
 const CONTEXT_TOGGLES_EVENT = "pos:global-chat-context-change";
@@ -122,7 +121,7 @@ async function buildPersonalContextSummary(
     try {
       const [exams, subjects] = await Promise.all([repo.listExams(), repo.listSubjects()]);
       const subjectMap = new Map(subjects.map((s) => [s.id, s.name]));
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getLocalDateKey();
       const upcoming = exams.filter((e) => e.examDate >= today).slice(0, 20);
       const lines = upcoming.map((e) => {
         const subjs = e.subjectIds.map((id) => subjectMap.get(id)).filter(Boolean).join(", ");
@@ -422,8 +421,7 @@ export function GlobalChatWorkspace() {
         await persistAssistantReply({
           conversationId: activeConvId,
           content: assistantReply,
-          attachments:
-            collectedMedia.length > 0 ? mediaItemsToAttachments(collectedMedia) : undefined,
+          media: collectedMedia.length > 0 ? collectedMedia : undefined,
           modelUsed: resolvedModelUsed,
         }).catch(() => undefined);
       }

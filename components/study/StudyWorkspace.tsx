@@ -34,11 +34,11 @@ import {
 } from "@/lib/flashcard-priority";
 import { isCardDue } from "@/lib/fsrs";
 import {
-  deletePdfAnnotations,
   loadPdfAnnotations,
   mutatePdfAnnotationsPages,
-  savePdfAnnotations,
 } from "@/lib/pdf-annotations";
+import { pullUserSettingsFromCloud } from "@/lib/user-settings-sync";
+import { dispatchOpenStorageModal } from "@/lib/shell-events";
 import { parseRemNoteMarkdown } from "@/lib/remnote-parser";
 import { ensureSeed } from "@/lib/seed";
 import {
@@ -211,6 +211,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
       setBannerError(null);
       try {
         await ensureSeed(activeRepo);
+        void pullUserSettingsFromCloud(activeRepo);
         const [list, allCards, statsData, examList, noteListAll] = await Promise.all([
           activeRepo.listSubjects(),
           activeRepo.listFlashcards().catch(() => [] as Flashcard[]),
@@ -561,7 +562,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
 
     if (target.kind === "pdf") {
       await repo.deletePdf(target.item);
-      void deletePdfAnnotations(target.item.id);
+      void repo.deletePdfAnnotations(target.item.id).catch(() => undefined);
       setPdfs((prev) => prev.filter((p) => p.id !== target.item.id));
       if (activePdfId === target.item.id) setActivePdfId(null);
       if (aiPdfId === target.item.id) setAiPdfId(null);
@@ -1124,11 +1125,13 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
           return pdfViewerRef.current.applyAiAnnotationAction(action);
         }
 
-        const doc = await loadPdfAnnotations(targetPdfId);
+        const doc =
+          (await repo.getPdfAnnotations(targetPdfId).catch(() => null)) ??
+          (await loadPdfAnnotations(targetPdfId));
         const prevPages = doc.pages;
         const res = mutatePdfAnnotationsPages(prevPages, action);
         if (!res.changed) return { detail: res.detail };
-        await savePdfAnnotations({
+        await repo.savePdfAnnotations(targetPdfId, {
           ...doc,
           pages: res.nextPages,
           updatedAt: nowIso(),
@@ -1136,8 +1139,10 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         return {
           detail: res.detail,
           undo: async () => {
-            const latest = await loadPdfAnnotations(targetPdfId);
-            await savePdfAnnotations({
+            const latest =
+              (await repo.getPdfAnnotations(targetPdfId).catch(() => null)) ??
+              (await loadPdfAnnotations(targetPdfId));
+            await repo.savePdfAnnotations(targetPdfId, {
               ...latest,
               pages: prevPages,
               updatedAt: nowIso(),
@@ -1205,18 +1210,27 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
           </div>
           <h1 className="text-lg font-semibold text-label">Conecta tu cuenta de Supabase</h1>
           <p className="text-[13.5px] text-label-2 leading-relaxed">
-            Has configurado Supabase en <code className="font-mono text-label">.env.local</code>.
-            Inicia sesión desde la barra lateral izquierda para sincronizar tus datos, o trabaja en
-            modo local sin cuenta.
+            Inicia sesión para sincronizar tus apuntes, flashcards y PDFs entre dispositivos, o
+            trabaja en modo local sin cuenta.
           </p>
-          <button
-            type="button"
-            onClick={useLocalFallback}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-elevated hover:bg-elevated-2 border border-white/[0.09] px-4 py-2.5 text-[13.5px] font-medium text-label transition-colors"
-          >
-            <HardDrive className="w-4 h-4 text-label-2" />
-            <span>Usar almacenamiento local ahora</span>
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => dispatchOpenStorageModal()}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2.5 text-[13.5px] font-medium text-white transition-colors"
+            >
+              <Cloud className="w-4 h-4" />
+              <span>Iniciar sesión en Supabase</span>
+            </button>
+            <button
+              type="button"
+              onClick={useLocalFallback}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-elevated hover:bg-elevated-2 border border-white/[0.09] px-4 py-2.5 text-[13.5px] font-medium text-label transition-colors"
+            >
+              <HardDrive className="w-4 h-4 text-label-2" />
+              <span>Usar almacenamiento local ahora</span>
+            </button>
+          </div>
         </div>
       </div>
     );

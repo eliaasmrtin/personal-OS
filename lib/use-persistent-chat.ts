@@ -69,11 +69,99 @@ async function resolveActiveRepository(): Promise<Repository> {
 interface PersistedMediaPayload {
   mediaKind: "generated_image" | "web_image";
   url?: string;
+  storagePath?: string;
   alt?: string;
   caption?: string;
   sourceUrl?: string;
   attribution?: string;
   aspectRatio?: string;
+}
+
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  try {
+    const commaIdx = dataUrl.indexOf(",");
+    if (commaIdx < 0) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const body = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/^data:([^;]+)/);
+    const mimeType = mimeMatch?.[1] || "image/png";
+    const isBase64 = /;base64$/i.test(header);
+    if (!isBase64) {
+      return new Blob([decodeURIComponent(body)], { type: mimeType });
+    }
+    const binary = atob(body);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType });
+  } catch {
+    return null;
+  }
+}
+
+export async function persistMediaItemsToAttachments(
+  repo: Repository,
+  conversationId: string,
+  media: AIMediaItem[],
+): Promise<ChatAttachmentMeta[]> {
+  const out: ChatAttachmentMeta[] = [];
+
+  for (const item of media) {
+    const isDataUrl = item.url.startsWith("data:");
+    let storagePath: string | undefined;
+    let mimeType = "image/png";
+    let size = item.url.length;
+
+    if (isDataUrl) {
+      const mimeMatch = item.url.match(/^data:([^;]+);/);
+      mimeType = mimeMatch?.[1] || "image/png";
+      const blob = dataUrlToBlob(item.url);
+      if (blob) {
+        size = blob.size;
+        const ext = mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+        const fileName = `${item.id || "image"}.${ext}`;
+        try {
+          const uploaded = await repo.uploadChatAttachment(blob, fileName, conversationId);
+          storagePath = uploaded.storagePath;
+          mimeType = uploaded.mimeType || mimeType;
+          size = uploaded.size || size;
+        } catch {
+          // fallback below if upload fails
+        }
+      }
+    }
+
+    const isSmallDataUrl = isDataUrl && item.url.length <= 180_000;
+    const payload: PersistedMediaPayload = {
+      mediaKind: item.kind,
+      url: isDataUrl ? undefined : item.url,
+      storagePath,
+      alt: item.alt,
+      caption: item.caption,
+      sourceUrl: item.sourceUrl,
+      attribution: item.attribution,
+      aspectRatio: item.aspectRatio,
+    };
+
+    out.push({
+      id: item.id,
+      kind: "image",
+      name: item.caption || item.alt || "imagen.png",
+      mimeType,
+      size,
+      storagePath,
+      previewDataUrl: !storagePath && isDataUrl && item.url.length <= 450_000
+        ? item.url
+        : isSmallDataUrl || !isDataUrl
+          ? item.url
+          : undefined,
+      textPreview: JSON.stringify(payload),
+    });
+  }
+
+  return out;
 }
 
 export function mediaItemsToAttachments(media: AIMediaItem[]): ChatAttachmentMeta[] {
@@ -104,10 +192,12 @@ export function mediaItemsToAttachments(media: AIMediaItem[]): ChatAttachmentMet
 
 function attachmentsToMediaItems(attachments?: ChatAttachmentMeta[]): {
   media: AIMediaItem[];
+  pendingResolve: Array<{ mediaId: string; storagePath: string }>;
   remaining: ChatAttachmentMeta[];
 } {
-  if (!attachments?.length) return { media: [], remaining: [] };
+  if (!attachments?.length) return { media: [], pendingResolve: [], remaining: [] };
   const media: AIMediaItem[] = [];
+  const pendingResolve: Array<{ mediaId: string; storagePath: string }> = [];
   const remaining: ChatAttachmentMeta[] = [];
 
   for (const att of attachments) {
@@ -115,8 +205,9 @@ function attachmentsToMediaItems(attachments?: ChatAttachmentMeta[]): {
       try {
         const parsed = JSON.parse(att.textPreview) as Partial<PersistedMediaPayload>;
         if (parsed.mediaKind === "generated_image" || parsed.mediaKind === "web_image") {
-          const url = parsed.url || att.previewDataUrl;
-          if (url) {
+          const storagePath = parsed.storagePath || att.storagePath;
+          const url = parsed.url || att.previewDataUrl || "";
+          if (url || storagePath) {
             media.push({
               id: att.id,
               kind: parsed.mediaKind,
@@ -127,6 +218,9 @@ function attachmentsToMediaItems(attachments?: ChatAttachmentMeta[]): {
               attribution: parsed.attribution,
               aspectRatio: parsed.aspectRatio,
             });
+            if (!url && storagePath) {
+              pendingResolve.push({ mediaId: att.id, storagePath });
+            }
             continue;
           }
         }
@@ -137,18 +231,81 @@ function attachmentsToMediaItems(attachments?: ChatAttachmentMeta[]): {
     remaining.push(att);
   }
 
-  return { media, remaining };
+  return { media, pendingResolve, remaining };
+}
+
+export async function mapAndHydrateRecordsToChatMessages(
+  repo: Repository,
+  records: AIMessageRecord[],
+): Promise<ChatMessage[]> {
+  const pendingByMessage = new Map<
+    string,
+    Array<{ mediaId: string; storagePath: string }>
+  >();
+
+  const messages = records.map((r) => {
+    if (r.role === "assistant") {
+      const { media, pendingResolve, remaining } = attachmentsToMediaItems(r.attachments);
+      if (pendingResolve.length > 0) {
+        pendingByMessage.set(r.id, pendingResolve);
+      }
+      return {
+        id: r.id,
+        role: r.role,
+        content: r.content,
+        media: media.length > 0 ? media : undefined,
+        attachments: remaining.length > 0 ? remaining : undefined,
+        createdAt: r.createdAt,
+        modelUsed: r.modelUsed,
+      };
+    }
+    return {
+      id: r.id,
+      role: r.role,
+      content: r.content,
+      attachments: r.attachments?.length ? r.attachments : undefined,
+      createdAt: r.createdAt,
+      modelUsed: r.modelUsed,
+    };
+  });
+
+  if (pendingByMessage.size === 0) return messages;
+
+  await Promise.all(
+    messages.map(async (msg) => {
+      const pending = pendingByMessage.get(msg.id);
+      if (!pending || !msg.media) return;
+      const resolvedMap = new Map<string, string>();
+      await Promise.all(
+        pending.map(async ({ mediaId, storagePath }) => {
+          try {
+            const url = await repo.getChatAttachmentUrl(storagePath);
+            if (url) resolvedMap.set(mediaId, url);
+          } catch {
+            // keep empty if blob missing
+          }
+        }),
+      );
+      msg.media = msg.media
+        .map((m) => (m.url ? m : { ...m, url: resolvedMap.get(m.id) ?? "" }))
+        .filter((m) => Boolean(m.url));
+      if (msg.media.length === 0) msg.media = undefined;
+    }),
+  );
+
+  return messages;
 }
 
 export function mapRecordsToChatMessages(records: AIMessageRecord[]): ChatMessage[] {
   return records.map((r) => {
     if (r.role === "assistant") {
       const { media, remaining } = attachmentsToMediaItems(r.attachments);
+      const readyMedia = media.filter((m) => Boolean(m.url));
       return {
         id: r.id,
         role: r.role,
         content: r.content,
-        media: media.length > 0 ? media : undefined,
+        media: readyMedia.length > 0 ? readyMedia : undefined,
         attachments: remaining.length > 0 ? remaining : undefined,
         createdAt: r.createdAt,
         modelUsed: r.modelUsed,
@@ -283,8 +440,10 @@ export function usePersistentChat({
       if (savedId && contextMatches && list.some((c) => c.id === savedId)) {
         const records = await r.listMessages(savedId).catch(() => null);
         if (active && records && records.length > 0) {
+          const hydrated = await mapAndHydrateRecordsToChatMessages(r, records);
+          if (!active) return;
           setActiveConvIdSynced(savedId);
-          onRestoreMessagesRef.current(mapRecordsToChatMessages(records));
+          onRestoreMessagesRef.current(hydrated);
         }
       }
     }
@@ -353,7 +512,7 @@ export function usePersistentChat({
         const r = await ensureRepo();
         const records = await r.listMessages(id);
         setActiveConvIdSynced(id);
-        return mapRecordsToChatMessages(records);
+        return mapAndHydrateRecordsToChatMessages(r, records);
       } finally {
         setLoadingMessages(false);
       }
@@ -445,26 +604,37 @@ export function usePersistentChat({
     async (opts: {
       conversationId: string;
       content: string;
+      media?: AIMediaItem[];
       attachments?: ChatAttachmentMeta[];
       modelUsed?: string | null;
     }) => {
       const r = await ensureRepo();
+      const buildAttachments = async (targetRepo: Repository): Promise<ChatAttachmentMeta[]> => {
+        const mediaAtts =
+          opts.media && opts.media.length > 0
+            ? await persistMediaItemsToAttachments(targetRepo, opts.conversationId, opts.media)
+            : [];
+        return [...(opts.attachments ?? []), ...mediaAtts];
+      };
+
       try {
+        const finalAttachments = await buildAttachments(r);
         await r.addMessage({
           conversationId: opts.conversationId,
           role: "assistant",
           content: opts.content,
-          attachments: opts.attachments ?? [],
+          attachments: finalAttachments,
           modelUsed: opts.modelUsed ?? null,
         });
       } catch (err) {
         if (r.kind === "supabase" && !propRepo) {
           const local = fallbackToLocalRepo(err);
+          const localAttachments = await buildAttachments(local);
           await local.addMessage({
             conversationId: opts.conversationId,
             role: "assistant",
             content: opts.content,
-            attachments: opts.attachments ?? [],
+            attachments: localAttachments,
             modelUsed: opts.modelUsed ?? null,
           });
         } else {

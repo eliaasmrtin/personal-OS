@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import {
   AIRateLimitError,
-  checkAndConsumeAIQuota,
+  checkAndConsumeAIQuotaDistributed,
   getAIProvider,
   sanitizeAIErrorMessage,
   toNDJSONStream,
   type AIAttachment,
   type AIMessage,
 } from "@/lib/ai";
+import { getZonedDateKey } from "@/lib/utils";
 import { STUDY_DATA_TOOLS, tryHandleStudyDataTool } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
@@ -78,7 +79,7 @@ export async function POST(req: Request) {
 
   const contextBlocks: string[] = [
     STUDY_SYSTEM_PROMPT,
-    `Fecha actual: ${new Date().toISOString().slice(0, 10)}`,
+    `Fecha actual: ${getZonedDateKey()}`,
   ];
 
   if (socraticMode && body.action !== "improve_latex" && body.action !== "summarize") {
@@ -195,7 +196,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    checkAndConsumeAIQuota();
+    await checkAndConsumeAIQuotaDistributed();
   } catch (err) {
     if (err instanceof AIRateLimitError) {
       return NextResponse.json(

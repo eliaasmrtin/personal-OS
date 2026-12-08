@@ -17,7 +17,7 @@ import type {
   BriefingPreferencesInput,
   DailyBriefingInput,
 } from "@/lib/types";
-import { getLocalDateKey } from "@/lib/utils";
+import { getZonedDateKey } from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -313,7 +313,7 @@ export async function GET(req: Request) {
   }
 
   const { searchParams } = new URL(req.url);
-  const date = searchParams.get("date") || getLocalDateKey();
+  const date = searchParams.get("date") || getZonedDateKey();
   const force = searchParams.get("force") === "1" || cron.isCron;
 
   const data = await generateBriefing({
@@ -349,7 +349,7 @@ export async function POST(req: Request) {
 
   const date = typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
     ? body.date
-    : getLocalDateKey();
+    : getZonedDateKey();
   const force = Boolean(body.force) || cron.isCron;
 
   const preferences: BriefingPreferencesInput = {

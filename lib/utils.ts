@@ -14,6 +14,83 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+export const DEFAULT_APP_TIMEZONE = "Europe/Madrid";
+
+export function isValidIanaTimeZone(tz: string | null | undefined): tz is string {
+  if (!tz || typeof tz !== "string" || !tz.trim()) return false;
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: tz.trim() }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getZonedDateKey(date = new Date(), timeZone = DEFAULT_APP_TIMEZONE): string {
+  const safeTz = isValidIanaTimeZone(timeZone) ? timeZone.trim() : DEFAULT_APP_TIMEZONE;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: safeTz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const part of parts) {
+    if (part.type !== "literal") map[part.type] = part.value;
+  }
+  return `${map.year ?? "1970"}-${map.month ?? "01"}-${map.day ?? "01"}`;
+}
+
+function getTimeZoneOffsetMs(date: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const part of parts) {
+    if (part.type !== "literal") map[part.type] = part.value;
+  }
+  const hour = Number(map.hour ?? "0") === 24 ? 0 : Number(map.hour ?? "0");
+  const asUtc = Date.UTC(
+    Number(map.year ?? "1970"),
+    Number(map.month ?? "1") - 1,
+    Number(map.day ?? "1"),
+    hour,
+    Number(map.minute ?? "0"),
+    Number(map.second ?? "0"),
+  );
+  return asUtc - Math.floor(date.getTime() / 1000) * 1000;
+}
+
+export function getZonedDayBounds(
+  date = new Date(),
+  timeZone = DEFAULT_APP_TIMEZONE,
+): { dateKey: string; timeMin: string; timeMax: string } {
+  const safeTz = isValidIanaTimeZone(timeZone) ? timeZone.trim() : DEFAULT_APP_TIMEZONE;
+  const dateKey = getZonedDateKey(date, safeTz);
+  const [year, month, day] = dateKey.split("-").map(Number);
+
+  const approxStartUtc = new Date(Date.UTC(year, (month || 1) - 1, day || 1, 0, 0, 0, 0));
+  const startOffset = getTimeZoneOffsetMs(approxStartUtc, safeTz);
+  const startMs = approxStartUtc.getTime() - startOffset;
+
+  const approxEndUtc = new Date(Date.UTC(year, (month || 1) - 1, day || 1, 23, 59, 59, 999));
+  const endOffset = getTimeZoneOffsetMs(approxEndUtc, safeTz);
+  const endMs = approxEndUtc.getTime() - endOffset;
+
+  return {
+    dateKey,
+    timeMin: new Date(startMs).toISOString(),
+    timeMax: new Date(endMs).toISOString(),
+  };
+}
+
 export function getLocalDateKey(date = new Date()): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");

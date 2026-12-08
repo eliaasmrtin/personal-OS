@@ -31,6 +31,7 @@ import type {
   FlashcardReview,
   Note,
   NoteInput,
+  PdfAnnotationsDoc,
   PdfDocument,
   PortfolioPosition,
   PortfolioPositionInput,
@@ -42,6 +43,8 @@ import type {
   SyncNoteFlashcardsResult,
   Transaction,
   TransactionInput,
+  UserSettingKey,
+  UserSettingRecord,
 } from "./types";
 import type { ParsedFlashcard } from "./remnote-parser";
 
@@ -148,6 +151,15 @@ export interface Repository {
     conversationId?: string | null,
   ): Promise<{ storagePath: string; mimeType: string; size: number }>;
   getChatAttachmentUrl(storagePath: string): Promise<string>;
+
+  // Fase 7 · Anotaciones PDF sincronizadas y preferencias entre dispositivos
+  getPdfAnnotations(pdfId: string): Promise<PdfAnnotationsDoc | null>;
+  listAllPdfAnnotations(): Promise<PdfAnnotationsDoc[]>;
+  savePdfAnnotations(pdfId: string, doc: PdfAnnotationsDoc): Promise<PdfAnnotationsDoc>;
+  deletePdfAnnotations(pdfId: string): Promise<void>;
+  getUserSetting<T = unknown>(key: UserSettingKey): Promise<UserSettingRecord<T> | null>;
+  setUserSetting<T = unknown>(key: UserSettingKey, value: T): Promise<UserSettingRecord<T>>;
+  listUserSettings(): Promise<UserSettingRecord[]>;
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
@@ -167,7 +179,9 @@ let instance: Promise<Repository> | null = null;
 export function getRepository(): Promise<Repository> {
   if (!instance) {
     instance = isSupabaseConfigured()
-      ? import("./storage-supabase").then((m) => new m.SupabaseRepository())
+      ? Promise.all([import("./storage-supabase"), import("./storage-sync")]).then(
+          ([supa, sync]) => new sync.OfflineSyncRepository(new supa.SupabaseRepository()),
+        )
       : import("./storage-local").then((m) => new m.LocalRepository());
   }
   return instance;

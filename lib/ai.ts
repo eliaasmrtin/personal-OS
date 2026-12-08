@@ -22,6 +22,8 @@ import {
   createOllamaProvider,
   createOpenRouterProvider,
 } from "./ai-providers/openai-compatible";
+import { getSupabaseAdmin } from "./supabase-admin";
+import { DEFAULT_APP_TIMEZONE, getZonedDateKey } from "./utils";
 import type {
   AILastUsedInfo,
   AIMediaItem,
@@ -174,8 +176,8 @@ export function getAILimitsConfig(): { dailyMax: number; minuteMax: number } {
   };
 }
 
-function currentUtcDateKey(nowMs = Date.now()): string {
-  return new Date(nowMs).toISOString().slice(0, 10);
+function currentQuotaDateKey(nowMs = Date.now()): string {
+  return getZonedDateKey(new Date(nowMs), DEFAULT_APP_TIMEZONE);
 }
 
 const usageGlobalStore = globalThis as typeof globalThis & {
@@ -183,7 +185,7 @@ const usageGlobalStore = globalThis as typeof globalThis & {
 };
 
 function getPrunedUsageState(nowMs = Date.now()): AIUsageState {
-  const dateKey = currentUtcDateKey(nowMs);
+  const dateKey = currentQuotaDateKey(nowMs);
   const cutoff = nowMs - 60_000;
   let state = usageGlobalStore.__posAIUsageState;
   if (!state) {
@@ -208,6 +210,32 @@ export function getAIUsageStatus(): AIUsageStatus {
     minuteMax,
     dateKey: state.dateKey,
   };
+}
+
+export async function getAIUsageStatusDistributed(): Promise<AIUsageStatus> {
+  const local = getAIUsageStatus();
+  const admin = getSupabaseAdmin();
+  if (!admin) return local;
+
+  try {
+    const { data, error } = await admin
+      .from("ai_usage_daily")
+      .select("request_count")
+      .eq("date_key", local.dateKey)
+      .maybeSingle();
+
+    if (!error && data && typeof data.request_count === "number") {
+      const state = getPrunedUsageState();
+      state.todayCount = Math.max(state.todayCount, data.request_count);
+      return {
+        ...local,
+        todayCount: state.todayCount,
+      };
+    }
+  } catch {
+    // fallback silencioso a memoria local si la tabla aún no existe
+  }
+  return local;
 }
 
 export function checkAndConsumeAIQuota(): AIUsageStatus {
@@ -242,6 +270,45 @@ export function checkAndConsumeAIQuota(): AIUsageStatus {
     minuteMax,
     dateKey: state.dateKey,
   };
+}
+
+export async function checkAndConsumeAIQuotaDistributed(): Promise<AIUsageStatus> {
+  const status = checkAndConsumeAIQuota();
+  const admin = getSupabaseAdmin();
+  if (!admin) return status;
+
+  try {
+    const { data, error } = await admin.rpc("increment_ai_usage_daily", {
+      p_date: status.dateKey,
+      p_max: status.dailyMax,
+    });
+
+    if (!error && Array.isArray(data) && data.length > 0) {
+      const row = data[0] as { allowed?: boolean; current_count?: number };
+      const count = typeof row.current_count === "number" ? row.current_count : status.todayCount;
+      const state = getPrunedUsageState();
+      state.todayCount = Math.max(state.todayCount, count);
+
+      if (row.allowed === false) {
+        // Revertir el timestamp de minuto ya que se rechazó por cuota diaria
+        state.minuteTimestamps.pop();
+        throw new AIRateLimitError(
+          `Límite diario de seguridad alcanzado (${count}/${status.dailyMax} peticiones hoy). Puedes ampliarlo con AI_DAILY_MAX_REQUESTS en tu entorno.`,
+          "daily",
+        );
+      }
+
+      return {
+        ...status,
+        todayCount: state.todayCount,
+      };
+    }
+  } catch (err) {
+    if (err instanceof AIRateLimitError) throw err;
+    // Fallback silencioso a contador en memoria si la función RPC aún no está creada en Supabase
+  }
+
+  return status;
 }
 
 export function resolveDefaultMaxOutputTokens(req: AIChatRequest): number {

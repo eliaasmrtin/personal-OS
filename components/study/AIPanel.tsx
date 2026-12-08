@@ -39,7 +39,6 @@ import type {
   StudyRequestBody,
 } from "@/lib/types";
 import {
-  mediaItemsToAttachments,
   useChatDraftPersistence,
   usePersistentChat,
 } from "@/lib/use-persistent-chat";
@@ -481,8 +480,7 @@ export function AIPanel({
         await persistAssistantReply({
           conversationId: activeConvId,
           content: assistantReply,
-          attachments:
-            collectedMedia.length > 0 ? mediaItemsToAttachments(collectedMedia) : undefined,
+          media: collectedMedia.length > 0 ? collectedMedia : undefined,
           modelUsed: resolvedModelUsed,
         }).catch(() => undefined);
       }
