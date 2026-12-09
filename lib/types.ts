@@ -326,6 +326,8 @@ export interface StudyRequestBody {
   pdfAnnotationsContext?: PdfAnnotationsContext | null;
   attachments?: AIIncomingAttachment[];
   subjectName?: string;
+  gradesSummary?: string;
+  timeZone?: string;
   reasoning?: AIReasoningMode;
   modelId?: string;
   thinkingLevel?: AIThinkingLevel;
@@ -434,6 +436,7 @@ export interface FinanceAIRequestBody {
   messages: { role: ChatRole; content: string }[];
   action?: FinanceAction;
   summary: string;
+  timeZone?: string;
   attachments?: AIIncomingAttachment[];
   reasoning?: AIReasoningMode;
   modelId?: string;
@@ -620,6 +623,34 @@ export type ClientAIAction =
         modality?: ExamModality;
         subjectNames?: string[];
         notes?: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.record_grade";
+      payload: {
+        subjectName: string;
+        title: string;
+        score: number;
+        weight?: number;
+        term?: GradeTerm;
+        date?: string;
+        notes?: string;
+      };
+    }
+  | {
+      id: string;
+      domain: "study";
+      mode: "auto";
+      summary: string;
+      kind: "study.update_pau_goal";
+      payload: {
+        targetScore?: number;
+        bach1Average?: number | null;
+        targetDegree?: string;
       };
     }
   | {
@@ -909,6 +940,7 @@ export interface BriefingAIRequestBody {
   newsItem?: BriefingNewsItem | null;
   allItems?: BriefingNewsItem[];
   executiveSummary?: string;
+  timeZone?: string;
   attachments?: AIIncomingAttachment[];
   reasoning?: AIReasoningMode;
   modelId?: string;
@@ -1037,7 +1069,7 @@ export interface WorkspaceAIRequestBody {
 // Fase 5A · Sistema de Flashcards estilo RemNote + FSRS
 // -----------------------------------------------------------------------------
 
-export type StudySubTab = "notes" | "flashcards" | "exams";
+export type StudySubTab = "notes" | "flashcards" | "exams" | "grades";
 
 export type FlashcardType =
   | "basic_forward"
@@ -1222,6 +1254,7 @@ export interface FlashcardTutorRequestBody {
   scratchpadText?: string;
   subjectName?: string;
   note?: { title: string; content: string } | null;
+  timeZone?: string;
   attachments?: AIIncomingAttachment[];
   reasoning?: AIReasoningMode;
   modelId?: string;
@@ -1320,7 +1353,59 @@ export interface PdfAnnotationsDoc {
   updatedAt: string;
 }
 
-export type UserSettingKey = "dca_plan" | "flashcard_priorities" | "study_rhythm";
+export type GradeTerm = "1ev" | "2ev" | "3ev" | "final" | "pau_sim";
+
+export type GradeStage = "2bach" | "1bach";
+
+export type PauSpecificWeight = 0 | 0.1 | 0.2;
+
+export interface GradeSubject {
+  id: string;
+  name: string;
+  color: string;
+  stage: GradeStage;
+  inPauAcceso: boolean;
+  pauWeight: PauSpecificWeight;
+  includeInAverage: boolean;
+  pauSimulatedScore: number | null;
+  linkedSubjectId?: string | null;
+  position: number;
+}
+
+export interface GradeEntry {
+  id: string;
+  subjectId: string;
+  title: string;
+  score: number;
+  weight: number;
+  term: GradeTerm;
+  date: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PauConfig {
+  targetScore: number;
+  bach1Mode: "direct" | "subjects";
+  bach1Average: number | null;
+  bach1SubjectCount: number;
+  hasCoOfficialLanguage: boolean;
+  targetDegree: string;
+}
+
+export interface AcademicGradesState {
+  subjects: GradeSubject[];
+  entries: GradeEntry[];
+  pau: PauConfig;
+  updatedAt: string;
+}
+
+export type UserSettingKey =
+  | "dca_plan"
+  | "flashcard_priorities"
+  | "study_rhythm"
+  | "academic_grades";
 
 export interface UserSettingRecord<T = unknown> {
   key: UserSettingKey;

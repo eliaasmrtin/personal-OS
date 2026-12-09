@@ -36,7 +36,7 @@ import {
   useChatDraftPersistence,
   usePersistentChat,
 } from "@/lib/use-persistent-chat";
-import { cn, sanitizeExternalUrl, uid } from "@/lib/utils";
+import { cn, getClientTimeZone, sanitizeExternalUrl, uid } from "@/lib/utils";
 
 interface BriefingAIPanelProps {
   selectedNews: BriefingNewsItem | null;
@@ -172,6 +172,7 @@ export function BriefingAIPanel({
         newsItem: selectedNews,
         allItems,
         executiveSummary,
+        timeZone: getClientTimeZone(),
         attachments: incomingAttachments.length > 0 ? incomingAttachments : undefined,
         reasoning,
         modelId,

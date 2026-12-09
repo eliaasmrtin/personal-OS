@@ -660,11 +660,18 @@ create policy "pdf_annotations_owner" on public.pdf_annotations
 
 create table if not exists public.user_settings (
   user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
-  key         text not null check (key in ('dca_plan', 'flashcard_priorities', 'study_rhythm')),
+  key         text not null check (key in ('dca_plan', 'flashcard_priorities', 'study_rhythm', 'academic_grades')),
   value       jsonb not null default '{}'::jsonb,
   updated_at  timestamptz not null default now(),
   primary key (user_id, key)
 );
+
+alter table public.user_settings
+  drop constraint if exists user_settings_key_check;
+
+alter table public.user_settings
+  add constraint user_settings_key_check
+  check (key in ('dca_plan', 'flashcard_priorities', 'study_rhythm', 'academic_grades'));
 
 drop trigger if exists user_settings_updated_at on public.user_settings;
 create trigger user_settings_updated_at

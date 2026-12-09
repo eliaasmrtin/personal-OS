@@ -57,7 +57,7 @@ import {
   useChatDraftPersistence,
   usePersistentChat,
 } from "@/lib/use-persistent-chat";
-import { cn, DEFAULT_APP_TIMEZONE, formatRelative, uid } from "@/lib/utils";
+import { cn, formatRelative, getClientTimeZone, uid } from "@/lib/utils";
 
 const CONTEXT_TOGGLES_KEY = "pos:global-chat-context-v2";
 const CONTEXT_TOGGLES_EVENT = "pos:global-chat-context-change";
@@ -434,10 +434,7 @@ export function GlobalChatWorkspace() {
         buildFullAppContextSummary(activeRepo, toggles),
       ]);
 
-      const timeZone =
-        typeof Intl !== "undefined"
-          ? Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_APP_TIMEZONE
-          : DEFAULT_APP_TIMEZONE;
+      const timeZone = getClientTimeZone();
 
       const body: GlobalAIRequestBody = {
         messages: history.map((m) => ({

@@ -8,7 +8,7 @@ import {
   type AIAttachment,
   type AIMessage,
 } from "@/lib/ai";
-import { getZonedDateKey } from "@/lib/utils";
+import { formatZonedDateTimeContext, resolveAppTimeZone } from "@/lib/utils";
 import { STUDY_DATA_TOOLS, tryHandleStudyDataTool } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
@@ -76,10 +76,12 @@ export async function POST(req: Request) {
   }
 
   const socraticMode = body.socraticMode !== false;
+  const timeZone = resolveAppTimeZone(body.timeZone);
+  const now = new Date();
 
   const contextBlocks: string[] = [
     STUDY_SYSTEM_PROMPT,
-    `Fecha actual: ${getZonedDateKey()}`,
+    formatZonedDateTimeContext(now, timeZone),
   ];
 
   if (socraticMode && body.action !== "improve_latex" && body.action !== "summarize") {
@@ -88,6 +90,10 @@ export async function POST(req: Request) {
 
   if (body.subjectName?.trim()) {
     contextBlocks.push(`Asignatura activa: ${body.subjectName.trim()}`);
+  }
+
+  if (body.gradesSummary?.trim()) {
+    contextBlocks.push(`<notas_y_pau>\n${body.gradesSummary.trim().slice(0, 6000)}\n</notas_y_pau>`);
   }
 
   if (body.catalog) {
@@ -230,7 +236,7 @@ export async function POST(req: Request) {
             if (webRes) return webRes;
             const mediaRes = await tryHandleMediaTool(call.name, call.arguments);
             if (mediaRes) return mediaRes;
-            const dataRes = tryHandleStudyDataTool(call.name, call.arguments);
+            const dataRes = tryHandleStudyDataTool(call.name, call.arguments, timeZone);
             if (dataRes) return dataRes;
             return { result: { error: `Herramienta desconocida: ${call.name}` } };
           }

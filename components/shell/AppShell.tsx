@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
+  Award,
   Brain,
   CalendarDays,
   ChevronRight,
@@ -47,6 +48,7 @@ const NAV_ITEMS = [
   { href: "/chat", label: "Chat Global", short: "Chat", Icon: Sparkles },
   { href: "/estudio", label: "Estudio", short: "Estudio", Icon: GraduationCap },
   { href: "/flashcards", label: "Flashcards", short: "Cards", Icon: Layers },
+  { href: "/notas", label: "Notas y PAU", short: "Notas", Icon: Award },
   { href: "/economia", label: "Economía", short: "Economía", Icon: Wallet },
   { href: "/agenda", label: "Agenda y Correo", short: "Agenda", Icon: CalendarDays },
 ] as const;
@@ -61,6 +63,7 @@ const MOBILE_PRIMARY_TABS = [
 const MOBILE_MORE_SPACES = [
   { href: "/briefing", label: "Briefing", subtitle: "Noticias y pulso", Icon: Sunrise, accent: "text-sys-yellow" },
   { href: "/flashcards", label: "Flashcards", subtitle: "Repaso FSRS", Icon: Layers, accent: "text-sys-orange" },
+  { href: "/notas", label: "Notas PAU", subtitle: "Media y meta 13", Icon: Award, accent: "text-sys-purple" },
   { href: "/economia", label: "Economía", subtitle: "Patrimonio y DCA", Icon: Wallet, accent: "text-sys-green" },
 ] as const;
 
@@ -425,7 +428,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         subtitle="Accede al resto de módulos, tu cuenta en la nube, IA y backups."
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             {MOBILE_MORE_SPACES.map(({ href, label, subtitle, Icon, accent }) => {
               const active = isActive(href);
               return (

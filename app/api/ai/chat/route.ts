@@ -7,7 +7,10 @@ import {
   toNDJSONStream,
   type AIMessage,
 } from "@/lib/ai";
-import { DEFAULT_APP_TIMEZONE, getZonedDateKey, isValidIanaTimeZone } from "@/lib/utils";
+import {
+  formatZonedDateTimeContext,
+  resolveAppTimeZone,
+} from "@/lib/utils";
 import { GLOBAL_APP_DATA_TOOLS, tryHandleGlobalAppDataTool } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
@@ -86,13 +89,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: msg }, { status });
   }
 
-  const timeZone = isValidIanaTimeZone(body.timeZone) ? body.timeZone.trim() : DEFAULT_APP_TIMEZONE;
+  const timeZone = resolveAppTimeZone(body.timeZone);
   const now = new Date();
-  const weekday = new Intl.DateTimeFormat("es-ES", { weekday: "long", timeZone }).format(now);
 
   const contextBlocks: string[] = [
     GLOBAL_CHAT_SYSTEM_PROMPT,
-    `Fecha actual: ${getZonedDateKey(now, timeZone)} (${weekday}) · Zona horaria: ${timeZone}`,
+    formatZonedDateTimeContext(now, timeZone),
   ];
 
   if (typeof body.contextSummary === "string" && body.contextSummary.trim()) {

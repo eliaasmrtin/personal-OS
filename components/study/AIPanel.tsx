@@ -22,6 +22,7 @@ import { prepareAttachmentsForSend, type DraftAttachment } from "@/lib/ai-attach
 import { consumeAIStream, getAIRequestContext, saveAIMemory } from "@/lib/ai-client";
 import { parseMemoryTags } from "@/lib/ai-memory";
 import { useAIPreferences } from "@/lib/ai-preferences";
+import { formatGradesSummaryForAI, loadGradesState } from "@/lib/grades";
 import { MAX_AI_PDF_BYTES, type Repository } from "@/lib/storage";
 import { QUICK_ACTIONS } from "@/lib/study-prompts";
 import type {
@@ -42,7 +43,7 @@ import {
   useChatDraftPersistence,
   usePersistentChat,
 } from "@/lib/use-persistent-chat";
-import { blobToBase64, cn, formatBytes, uid } from "@/lib/utils";
+import { blobToBase64, cn, formatBytes, getClientTimeZone, uid } from "@/lib/utils";
 
 export interface ExecutedActionResult {
   detail?: string;
@@ -357,6 +358,13 @@ export function AIPanel({
 
       const { headers, memories } = await getAIRequestContext();
 
+      let gradesSummary: string | undefined;
+      try {
+        gradesSummary = formatGradesSummaryForAI(loadGradesState());
+      } catch {
+        // ignore localStorage errors
+      }
+
       const body: StudyRequestBody = {
         messages: history.map((m) => ({
           role: m.role,
@@ -366,7 +374,9 @@ export function AIPanel({
         socraticMode,
         selection: selection || undefined,
         subjectName,
+        gradesSummary,
         catalog,
+        timeZone: getClientTimeZone(),
         reasoning,
         modelId,
         thinkingLevel,

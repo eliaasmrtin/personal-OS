@@ -1,6 +1,7 @@
 "use client";
 
 import { isCardDue } from "./fsrs";
+import { formatGradesSummaryForAI, loadGradesState } from "./grades";
 import { loadDcaPlan } from "./portfolio-dca";
 import type { Repository } from "./storage";
 import type {
@@ -9,7 +10,7 @@ import type {
   GlobalChatContextToggles,
   GoogleSummaryResponse,
 } from "./types";
-import { formatBytes, DEFAULT_APP_TIMEZONE, getZonedDateKey } from "./utils";
+import { formatBytes, getClientTimeZone, getZonedDateKey } from "./utils";
 
 export function countAllEnabledContextToggles(toggles: GlobalChatContextToggles): number {
   return [
@@ -30,10 +31,7 @@ export async function buildFullAppContextSummary(
     return undefined;
   }
 
-  const timeZone =
-    typeof Intl !== "undefined"
-      ? Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_APP_TIMEZONE
-      : DEFAULT_APP_TIMEZONE;
+  const timeZone = getClientTimeZone();
   const now = new Date();
   const todayKey = getZonedDateKey(now, timeZone);
   const yesterdayKey = getZonedDateKey(new Date(now.getTime() - 86_400_000), timeZone);
@@ -175,6 +173,17 @@ export async function buildFullAppContextSummary(
         }
       })(),
     );
+  }
+
+  if (toggles.includeExams || toggles.includeNotes) {
+    try {
+      const gradesSummary = formatGradesSummaryForAI(loadGradesState());
+      if (gradesSummary) {
+        sectionPromises.push(Promise.resolve(gradesSummary));
+      }
+    } catch {
+      // ignore localStorage read issues
+    }
   }
 
   if (toggles.includeBriefing) {

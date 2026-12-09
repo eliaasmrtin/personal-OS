@@ -26,8 +26,21 @@ export function isValidIanaTimeZone(tz: string | null | undefined): tz is string
   }
 }
 
+export function resolveAppTimeZone(timeZone?: string | null): string {
+  return isValidIanaTimeZone(timeZone) ? timeZone.trim() : DEFAULT_APP_TIMEZONE;
+}
+
+export function getClientTimeZone(): string {
+  if (typeof Intl === "undefined") return DEFAULT_APP_TIMEZONE;
+  try {
+    return resolveAppTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  } catch {
+    return DEFAULT_APP_TIMEZONE;
+  }
+}
+
 export function getZonedDateKey(date = new Date(), timeZone = DEFAULT_APP_TIMEZONE): string {
-  const safeTz = isValidIanaTimeZone(timeZone) ? timeZone.trim() : DEFAULT_APP_TIMEZONE;
+  const safeTz = resolveAppTimeZone(timeZone);
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: safeTz,
     year: "numeric",
@@ -39,6 +52,56 @@ export function getZonedDateKey(date = new Date(), timeZone = DEFAULT_APP_TIMEZO
     if (part.type !== "literal") map[part.type] = part.value;
   }
   return `${map.year ?? "1970"}-${map.month ?? "01"}-${map.day ?? "01"}`;
+}
+
+export function getZonedTimeParts(
+  date = new Date(),
+  timeZone = DEFAULT_APP_TIMEZONE,
+): {
+  dateKey: string;
+  time24: string;
+  hour: number;
+  minute: number;
+  weekday: string;
+  dayPeriod: string;
+  timeZone: string;
+} {
+  const safeTz = resolveAppTimeZone(timeZone);
+  const dateKey = getZonedDateKey(date, safeTz);
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: safeTz,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const part of parts) {
+    if (part.type !== "literal") map[part.type] = part.value;
+  }
+  const rawHour = Number(map.hour ?? "0");
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(map.minute ?? "0");
+  const time24 = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  const weekday = new Intl.DateTimeFormat("es-ES", { weekday: "long", timeZone: safeTz }).format(
+    date,
+  );
+  const dayPeriod =
+    hour < 6 ? "madrugada" : hour < 13 ? "mañana" : hour < 21 ? "tarde" : "noche";
+  return { dateKey, time24, hour, minute, weekday, dayPeriod, timeZone: safeTz };
+}
+
+export function formatZonedDateTimeContext(
+  date = new Date(),
+  timeZone = DEFAULT_APP_TIMEZONE,
+): string {
+  const parts = getZonedTimeParts(date, timeZone);
+  const longDate = new Intl.DateTimeFormat("es-ES", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: parts.timeZone,
+  }).format(date);
+  return `Fecha y hora local actual: ${parts.weekday}, ${longDate} (${parts.dateKey}) · Hora local: ${parts.time24} (${parts.dayPeriod}) · Zona horaria: ${parts.timeZone}`;
 }
 
 function getTimeZoneOffsetMs(date: Date, timeZone: string): number {

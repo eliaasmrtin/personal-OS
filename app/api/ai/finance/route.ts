@@ -7,7 +7,7 @@ import {
   toNDJSONStream,
   type AIMessage,
 } from "@/lib/ai";
-import { getZonedDateKey } from "@/lib/utils";
+import { formatZonedDateTimeContext, resolveAppTimeZone } from "@/lib/utils";
 import { FINANCE_DATA_TOOLS, tryHandleFinanceDataTool } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
@@ -87,12 +87,14 @@ export async function POST(req: Request) {
   const summary =
     rawSummary.length > MAX_SUMMARY_CHARS ? rawSummary.slice(0, MAX_SUMMARY_CHARS) : rawSummary;
 
+  const timeZone = resolveAppTimeZone(body.timeZone);
+  const now = new Date();
   const memories = await loadUserMemoriesForRequest(req, body.memories);
   const memoryBlock = buildMemorySystemBlock(memories, !body.action);
 
   const systemParts = [
     FINANCE_SYSTEM_PROMPT,
-    `Fecha actual: ${getZonedDateKey()}`,
+    formatZonedDateTimeContext(now, timeZone),
     `<contexto_financiero>\n${summary}\n</contexto_financiero>`,
     ...resolvedAttachments.textContextBlocks,
   ];
@@ -160,7 +162,7 @@ export async function POST(req: Request) {
             const mediaRes = await tryHandleMediaTool(call.name, call.arguments);
             if (mediaRes) return mediaRes;
             if (enableDataEdits) {
-              const finRes = tryHandleFinanceDataTool(call.name, call.arguments);
+              const finRes = tryHandleFinanceDataTool(call.name, call.arguments, timeZone);
               if (finRes) return finRes;
             }
             return { result: { error: `Herramienta desconocida: ${call.name}` } };

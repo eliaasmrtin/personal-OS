@@ -22,7 +22,7 @@ import { Modal } from "@/components/ui/Modal";
 import { consumeAIStream, getAIRequestContext } from "@/lib/ai-client";
 import { getStoredAIPreferences } from "@/lib/ai-preferences";
 import type { EmailMessageItem, MailFilter, SendEmailInput } from "@/lib/types";
-import { cn, formatRelative, sanitizeExternalUrl } from "@/lib/utils";
+import { cn, formatRelative, getClientTimeZone, sanitizeExternalUrl } from "@/lib/utils";
 
 interface MailSectionProps {
   emails: EmailMessageItem[];
@@ -132,6 +132,7 @@ export function MailSection({
         body: JSON.stringify({
           mode: "inbox_summary",
           emails: emails.slice(0, 20),
+          timeZone: getClientTimeZone(),
           modelId: prefs.modelId || undefined,
           thinkingLevel: prefs.thinkingLevel,
           memories,
@@ -173,6 +174,7 @@ export function MailSection({
           mode: "draft_reply",
           focusedEmail: email,
           replyInstruction: replyInstruction.trim() || undefined,
+          timeZone: getClientTimeZone(),
           modelId: prefs.modelId || undefined,
           thinkingLevel: prefs.thinkingLevel,
           memories,
@@ -250,6 +252,7 @@ export function MailSection({
             gmailUrl: "",
           },
           replyInstruction: `Redacta un correo nuevo siguiendo exactamente esta indicación: ${composeHint.trim()}`,
+          timeZone: getClientTimeZone(),
           modelId: prefs.modelId || undefined,
           thinkingLevel: prefs.thinkingLevel,
           memories,

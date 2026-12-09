@@ -6,8 +6,10 @@ import {
   mergeQueuedMutation,
 } from "@/lib/offline-queue";
 import {
+  formatZonedDateTimeContext,
   getZonedDateKey,
   getZonedDayBounds,
+  getZonedTimeParts,
   isValidIanaTimeZone,
   sanitizeExternalUrl,
 } from "@/lib/utils";
@@ -115,5 +117,16 @@ describe("zoned time & URL sanitization helpers", () => {
     expect(winterBounds.dateKey).toBe("2026-01-16");
     expect(winterBounds.timeMin).toBe("2026-01-15T23:00:00.000Z");
     expect(winterBounds.timeMax).toBe("2026-01-16T22:59:59.999Z");
+
+    const midnightParts = getZonedTimeParts(winterMidnightPlus, "Europe/Madrid");
+    expect(midnightParts.time24).toBe("00:30");
+    expect(midnightParts.dayPeriod).toBe("madrugada");
+
+    const afternoonInstant = new Date("2026-12-09T15:06:48.000Z"); // 16:06 CET en Madrid
+    const formattedCtx = formatZonedDateTimeContext(afternoonInstant, "Europe/Madrid");
+    expect(formattedCtx).toContain("2026-12-09");
+    expect(formattedCtx).toContain("16:06");
+    expect(formattedCtx).toContain("tarde");
+    expect(formattedCtx).toContain("Europe/Madrid");
   });
 });

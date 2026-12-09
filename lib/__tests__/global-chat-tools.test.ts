@@ -11,6 +11,8 @@ describe("global app AI tools", () => {
     expect(names.has("update_note")).toBe(true);
     expect(names.has("create_flashcard")).toBe(true);
     expect(names.has("create_exam")).toBe(true);
+    expect(names.has("record_grade")).toBe(true);
+    expect(names.has("update_pau_goal")).toBe(true);
     // Economía
     expect(names.has("create_transaction")).toBe(true);
     expect(names.has("upsert_position")).toBe(true);
@@ -81,6 +83,30 @@ describe("global app AI tools", () => {
       domain: "workspace",
       mode: "confirm",
       kind: "workspace.send_email",
+    });
+
+    const grade = tryHandleGlobalAppDataTool("record_grade", {
+      subjectName: "Física",
+      title: "Parcial Ondas",
+      score: 9.25,
+      term: "1ev",
+    });
+    expect(grade?.clientAction).toMatchObject({
+      domain: "study",
+      mode: "auto",
+      kind: "study.record_grade",
+      payload: { subjectName: "Física", title: "Parcial Ondas", score: 9.25, term: "1ev" },
+    });
+
+    const pauGoal = tryHandleGlobalAppDataTool("update_pau_goal", {
+      targetScore: 13,
+      bach1Average: 9.15,
+    });
+    expect(pauGoal?.clientAction).toMatchObject({
+      domain: "study",
+      mode: "auto",
+      kind: "study.update_pau_goal",
+      payload: { targetScore: 13, bach1Average: 9.15 },
     });
   });
 

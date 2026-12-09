@@ -7,7 +7,7 @@ import {
   toNDJSONStream,
   type AIMessage,
 } from "@/lib/ai";
-import { getZonedDateKey } from "@/lib/utils";
+import { formatZonedDateTimeContext, resolveAppTimeZone } from "@/lib/utils";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
 import { buildMemorySystemBlock, loadUserMemoriesForRequest } from "@/lib/ai-memory-server";
@@ -83,9 +83,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: msg }, { status });
   }
 
+  const timeZone = resolveAppTimeZone(body.timeZone);
+  const now = new Date();
   const contextBlocks: string[] = [
     BRIEFING_CHAT_SYSTEM_PROMPT,
-    `Fecha actual: ${getZonedDateKey()}`,
+    formatZonedDateTimeContext(now, timeZone),
   ];
 
   if (body.executiveSummary?.trim()) {

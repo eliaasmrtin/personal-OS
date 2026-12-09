@@ -6,7 +6,7 @@ import { Modal } from "@/components/ui/Modal";
 import { getAIRequestContext } from "@/lib/ai-client";
 import { getStoredAIPreferences } from "@/lib/ai-preferences";
 import type { CalendarEventInput } from "@/lib/types";
-import { cn, getLocalDateKey } from "@/lib/utils";
+import { cn, getClientTimeZone, getLocalDateKey } from "@/lib/utils";
 
 const EVENT_COLORS = [
   { id: "9", label: "Azul", hex: "#0a84ff" },
@@ -66,7 +66,7 @@ export function EventModal({ open, initialDate, onClose, onCreate }: EventModalP
     setParsing(true);
     setError(null);
     try {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Madrid";
+      const tz = getClientTimeZone();
       const { headers, memories } = await getAIRequestContext();
       const prefs = getStoredAIPreferences();
       const res = await fetch("/api/ai/workspace", {

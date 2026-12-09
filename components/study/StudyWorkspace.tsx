@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Award,
   Cloud,
   FileCheck2,
   FileUp,
@@ -33,6 +34,7 @@ import {
   useFlashcardPriorities,
 } from "@/lib/flashcard-priority";
 import { isCardDue } from "@/lib/fsrs";
+import { applyGradeAIAction } from "@/lib/grades";
 import {
   loadPdfAnnotations,
   mutatePdfAnnotationsPages,
@@ -76,6 +78,7 @@ import { AIFlashcardsModal } from "./AIFlashcardsModal";
 import { AIPanel, type ExecutedActionResult } from "./AIPanel";
 import { ExamsWorkspace } from "./ExamsWorkspace";
 import { FlashcardsWorkspace } from "./FlashcardsWorkspace";
+import { GradesWorkspace } from "./GradesWorkspace";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
 import { PdfViewer, type PdfViewerHandle } from "./PdfViewer";
 import { ReviewSession } from "./ReviewSession";
@@ -238,7 +241,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         if (typeof savedStudy?.leftOpen === "boolean") setLeftOpen(savedStudy.leftOpen);
         if (typeof savedStudy?.rightOpen === "boolean") setRightOpen(savedStudy.rightOpen);
 
-        if (requestedTab === "flashcards" || requestedTab === "exams") {
+        if (requestedTab === "flashcards" || requestedTab === "exams" || requestedTab === "grades") {
           setSubTab(requestedTab);
         } else if (requestedAutoStart) {
           setSubTab("flashcards");
@@ -1151,6 +1154,10 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
         };
       }
 
+      if (action.kind === "study.record_grade" || action.kind === "study.update_pau_goal") {
+        return applyGradeAIAction(action);
+      }
+
       throw new Error("Acción de estudio no soportada.");
     },
     [repo, subjects, notes, activeSubjectId, activeNoteId, activePdfId, aiPdfId, loadSubjectData],
@@ -1362,7 +1369,7 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
             )}
           </div>
 
-          {/* Segmented Control estilo Apple (3 sub-modos de Estudio) */}
+          {/* Segmented Control estilo Apple (sub-modos de Estudio) */}
           <div
             role="tablist"
             aria-label="Secciones de Modo Estudio"
@@ -1372,7 +1379,8 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
               [
                 { id: "notes", label: "Apuntes y PDFs", shortLabel: "Apuntes", Icon: StickyNote },
                 { id: "flashcards", label: "Flashcards", shortLabel: "Flashcards", Icon: Layers },
-                { id: "exams", label: "Exámenes y PAU", shortLabel: "PAU", Icon: FileCheck2 },
+                { id: "exams", label: "Exámenes y PAU", shortLabel: "Exámenes", Icon: FileCheck2 },
+                { id: "grades", label: "Notas y PAU", shortLabel: "Notas", Icon: Award },
               ] as const
             ).map(({ id, label, shortLabel, Icon }) => {
               const active = subTab === id;
@@ -1504,6 +1512,8 @@ export function StudyWorkspace({ initialTab = "notes" }: { initialTab?: StudySub
           onOpenNote={(subjId, noteId) => void handleOpenNoteFromFlashcard(subjId, noteId)}
           onReviewModeChange={(active) => setFocusMode(active)}
         />
+      ) : subTab === "grades" ? (
+        <GradesWorkspace studySubjects={subjects} />
       ) : subTab === "exams" ? (
         <ExamsWorkspace
           repo={repo}

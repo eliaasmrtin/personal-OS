@@ -33,7 +33,7 @@ import type {
   ChartRange,
   FinanceAIRequestBody,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, getClientTimeZone } from "@/lib/utils";
 import { useChartCollapsed } from "./chart-collapse";
 
 const RANGES: { id: ChartRange; label: string }[] = [
@@ -253,6 +253,7 @@ export function AssetExplorer({
         ],
         action: "asset_analysis",
         summary: assetBlock,
+        timeZone: getClientTimeZone(),
         reasoning: thinkingToReasoning(prefs.thinkingLevel),
         modelId: prefs.modelId || undefined,
         thinkingLevel: prefs.thinkingLevel,

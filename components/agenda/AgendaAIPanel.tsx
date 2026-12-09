@@ -36,7 +36,7 @@ import {
   useChatDraftPersistence,
   usePersistentChat,
 } from "@/lib/use-persistent-chat";
-import { cn, uid } from "@/lib/utils";
+import { cn, getClientTimeZone, uid } from "@/lib/utils";
 
 export interface WorkspaceActionResult {
   detail?: string;
@@ -274,6 +274,7 @@ export function AgendaAIPanel({
         events,
         emails,
         focusedEmail,
+        timeZone: getClientTimeZone(),
         attachments: incomingAttachments.length > 0 ? incomingAttachments : undefined,
         reasoning,
         modelId,

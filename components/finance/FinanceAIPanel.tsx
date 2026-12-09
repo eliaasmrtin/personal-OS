@@ -28,7 +28,7 @@ import {
   useChatDraftPersistence,
   usePersistentChat,
 } from "@/lib/use-persistent-chat";
-import { cn, uid } from "@/lib/utils";
+import { cn, getClientTimeZone, uid } from "@/lib/utils";
 
 export interface FinanceActionResult {
   detail?: string;
@@ -246,6 +246,7 @@ export function FinanceAIPanel({
         })),
         action: opts?.action,
         summary: financialSummary,
+        timeZone: getClientTimeZone(),
         attachments: incomingAttachments.length > 0 ? incomingAttachments : undefined,
         reasoning,
         modelId,

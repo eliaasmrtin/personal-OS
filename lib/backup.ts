@@ -10,6 +10,7 @@ import {
   saveNotePriorities,
 } from "./flashcard-priority";
 import { loadDcaPlan, sanitizeDcaPlanValue, saveDcaPlan, type DcaPlan } from "./portfolio-dca";
+import { loadGradesState, sanitizeGradesState, saveGradesState } from "./grades";
 import { getRepository, isSupabaseConfigured, type Repository } from "./storage";
 import { LocalRepository } from "./storage-local";
 import {
@@ -21,6 +22,7 @@ import {
 } from "./study-rhythm";
 import { getSupabase } from "./supabase-client";
 import type {
+  AcademicGradesState,
   Account,
   AIConversation,
   AIMemory,
@@ -70,6 +72,7 @@ export interface FullBackupPayload {
     examShield?: boolean;
     briefingPreferences?: BriefingPreferences | null;
     dcaPlan?: DcaPlan;
+    academicGrades?: AcademicGradesState;
   };
   study: {
     subjects: Subject[];
@@ -243,6 +246,7 @@ export async function exportFullBackup(
       examShield: getExamShield(),
       briefingPreferences,
       dcaPlan: loadDcaPlan(),
+      academicGrades: loadGradesState(),
     },
     study: {
       subjects,
@@ -740,6 +744,18 @@ export async function importFullBackup(
       allocations: remappedAlloc,
     });
   }
+  if (prefs?.academicGrades) {
+    const sanitizedGrades = sanitizeGradesState(prefs.academicGrades);
+    saveGradesState({
+      ...sanitizedGrades,
+      subjects: sanitizedGrades.subjects.map((s) => ({
+        ...s,
+        linkedSubjectId: s.linkedSubjectId
+          ? subjectIdMap.get(s.linkedSubjectId) ?? s.linkedSubjectId
+          : null,
+      })),
+    });
+  }
 
   return { created };
 }
@@ -802,6 +818,7 @@ export async function migrateLocalToSupabase(
       examShield: getExamShield(),
       briefingPreferences,
       dcaPlan: loadDcaPlan(),
+      academicGrades: loadGradesState(),
     },
     study: {
       subjects,

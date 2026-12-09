@@ -13,6 +13,7 @@ import type {
   AssetCategory,
   ClientAIAction,
   ExamModality,
+  GradeTerm,
   TransactionCategory,
   TransactionType,
 } from "./types";
@@ -311,11 +312,65 @@ export const STUDY_DATA_TOOLS: AIToolDefinition[] = [
       required: ["page"],
     },
   },
+  {
+    name: "record_grade",
+    description:
+      "Registra una calificación académica (0 a 10) en el apartado de Notas y Simulador PAU, creando la asignatura si aún no existe.",
+    parameters: {
+      type: "object",
+      properties: {
+        subjectName: {
+          type: "string",
+          description: "Nombre de la asignatura (ej. 'Matemáticas II', 'Física', 'Lengua').",
+        },
+        title: {
+          type: "string",
+          description: "Nombre del examen o concepto (ej. 'Parcial Integrales', '1.ª Evaluación').",
+        },
+        score: { type: "number", description: "Nota obtenida sobre 10 (0 a 10)." },
+        weight: {
+          type: "number",
+          description: "Peso relativo o porcentaje (opcional, por defecto 1).",
+        },
+        term: {
+          type: "string",
+          enum: ["1ev", "2ev", "3ev", "final", "pau_sim"],
+          description: "Evaluación o bloque: '1ev', '2ev', '3ev', 'final' o 'pau_sim' (simulacro PAU).",
+        },
+        date: { type: "string", description: "Fecha YYYY-MM-DD (opcional, por defecto hoy)." },
+        notes: { type: "string", description: "Comentario breve opcional." },
+      },
+      required: ["subjectName", "score"],
+    },
+  },
+  {
+    name: "update_pau_goal",
+    description:
+      "Actualiza el objetivo de nota PAU sobre 14, la nota media de 1.º de Bachillerato o el grado universitario objetivo.",
+    parameters: {
+      type: "object",
+      properties: {
+        targetScore: {
+          type: "number",
+          description: "Nota objetivo PAU sobre 14 (entre 5 y 14, por defecto 13).",
+        },
+        bach1Average: {
+          type: "number",
+          description: "Nota media final de 1.º de Bachillerato sobre 10 (opcional).",
+        },
+        targetDegree: {
+          type: "string",
+          description: "Nombre del grado o carrera objetivo (opcional).",
+        },
+      },
+    },
+  },
 ];
 
 export function tryHandleStudyDataTool(
   name: string,
   args: Record<string, unknown>,
+  timeZone?: string,
 ): AIToolHandlerResult | null {
   const str = (k: string) => (typeof args[k] === "string" ? args[k].trim() : "");
 
@@ -596,6 +651,97 @@ export function tryHandleStudyDataTool(
       };
       break;
     }
+    case "record_grade": {
+      const subjectName = str("subjectName");
+      const rawScore = typeof args.score === "number" ? args.score : Number(args.score);
+      if (!subjectName) {
+        return { result: { error: "Falta el nombre de la asignatura (subjectName)." } };
+      }
+      if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > 10) {
+        return { result: { error: "La nota (score) debe estar entre 0 y 10." } };
+      }
+      const rawWeight = typeof args.weight === "number" ? args.weight : Number(args.weight);
+      const weight = Number.isFinite(rawWeight) && rawWeight > 0 ? Math.min(1000, rawWeight) : 1;
+      const rawTerm = str("term");
+      const term: GradeTerm =
+        rawTerm === "1ev" ||
+        rawTerm === "2ev" ||
+        rawTerm === "3ev" ||
+        rawTerm === "final" ||
+        rawTerm === "pau_sim"
+          ? rawTerm
+          : "1ev";
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(str("date")) ? str("date") : todayIsoDate(timeZone);
+      const title = str("title") || `Nota (${term})`;
+      const score = Math.round(rawScore * 1000) / 1000;
+      clientAction = {
+        id: actionId(),
+        domain: "study",
+        mode: "auto",
+        summary: `Registrar ${score.toFixed(2)} en ${subjectName} (${title})`,
+        kind: "study.record_grade",
+        payload: {
+          subjectName,
+          title,
+          score,
+          weight,
+          term,
+          date,
+          notes: typeof args.notes === "string" ? args.notes.trim() : undefined,
+        },
+      };
+      break;
+    }
+    case "update_pau_goal": {
+      const hasTarget = args.targetScore !== undefined && args.targetScore !== null;
+      const hasBach1 = args.bach1Average !== undefined;
+      const hasDegree = typeof args.targetDegree === "string" && args.targetDegree.trim().length > 0;
+      if (!hasTarget && !hasBach1 && !hasDegree) {
+        return {
+          result: {
+            error: "Indica al menos targetScore (5..14), bach1Average (0..10) o targetDegree.",
+          },
+        };
+      }
+      let targetScore: number | undefined;
+      if (hasTarget) {
+        const parsed = typeof args.targetScore === "number" ? args.targetScore : Number(args.targetScore);
+        if (!Number.isFinite(parsed) || parsed < 5 || parsed > 14) {
+          return { result: { error: "El objetivo PAU (targetScore) debe estar entre 5 y 14." } };
+        }
+        targetScore = Math.round(parsed * 100) / 100;
+      }
+      let bach1Average: number | null | undefined;
+      if (hasBach1) {
+        if (args.bach1Average === null) {
+          bach1Average = null;
+        } else {
+          const parsed =
+            typeof args.bach1Average === "number" ? args.bach1Average : Number(args.bach1Average);
+          if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
+            return { result: { error: "La media de 1.º Bachillerato debe estar entre 0 y 10." } };
+          }
+          bach1Average = Math.round(parsed * 1000) / 1000;
+        }
+      }
+      const targetDegree = hasDegree ? str("targetDegree") : undefined;
+      clientAction = {
+        id: actionId(),
+        domain: "study",
+        mode: "auto",
+        summary:
+          targetScore !== undefined
+            ? `Fijar objetivo PAU en ${targetScore.toFixed(2)} / 14`
+            : "Actualizar configuración PAU",
+        kind: "study.update_pau_goal",
+        payload: {
+          ...(targetScore !== undefined ? { targetScore } : {}),
+          ...(bach1Average !== undefined ? { bach1Average } : {}),
+          ...(targetDegree !== undefined ? { targetDegree } : {}),
+        },
+      };
+      break;
+    }
     default:
       return null;
   }
@@ -745,6 +891,7 @@ export const FINANCE_DATA_TOOLS: AIToolDefinition[] = [
 export function tryHandleFinanceDataTool(
   name: string,
   args: Record<string, unknown>,
+  timeZone?: string,
 ): AIToolHandlerResult | null {
   const str = (k: string) => (typeof args[k] === "string" ? args[k].trim() : "");
   const num = (k: string) => (typeof args[k] === "number" ? args[k] : Number(args[k]));
@@ -764,7 +911,7 @@ export function tryHandleFinanceDataTool(
         : txType === "income"
           ? "Ingresos"
           : "Otros";
-      const date = /^\d{4}-\d{2}-\d{2}$/.test(str("date")) ? str("date") : todayIsoDate();
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(str("date")) ? str("date") : todayIsoDate(timeZone);
       const note = str("note");
       clientAction = {
         id: actionId(),
@@ -1026,6 +1173,7 @@ export const WORKSPACE_DATA_TOOLS: AIToolDefinition[] = [
 export function tryHandleWorkspaceDataTool(
   name: string,
   args: Record<string, unknown>,
+  timeZone?: string,
 ): AIToolHandlerResult | null {
   const str = (k: string) => (typeof args[k] === "string" ? args[k].trim() : "");
 
@@ -1034,7 +1182,7 @@ export function tryHandleWorkspaceDataTool(
   switch (name) {
     case "create_calendar_event": {
       const title = str("title");
-      const date = /^\d{4}-\d{2}-\d{2}$/.test(str("date")) ? str("date") : todayIsoDate();
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(str("date")) ? str("date") : todayIsoDate(timeZone);
       if (!title) return { result: { error: "Falta el título del evento." } };
       const allDay = Boolean(args.allDay);
       const startTime = /^\d{2}:\d{2}$/.test(str("startTime")) ? str("startTime") : "09:00";
@@ -1259,8 +1407,8 @@ export function tryHandleGlobalAppDataTool(
           : args;
 
   return (
-    tryHandleStudyDataTool(name, normalizedArgs) ??
-    tryHandleFinanceDataTool(name, normalizedArgs) ??
-    tryHandleWorkspaceDataTool(name, normalizedArgs)
+    tryHandleStudyDataTool(name, normalizedArgs, timeZone) ??
+    tryHandleFinanceDataTool(name, normalizedArgs, timeZone) ??
+    tryHandleWorkspaceDataTool(name, normalizedArgs, timeZone)
   );
 }

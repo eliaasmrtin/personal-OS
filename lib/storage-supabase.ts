@@ -417,6 +417,14 @@ function isMissingTableError(error: { code?: string; message?: string } | null |
   return /could not find the table|relation .* does not exist|schema cache/i.test(msg);
 }
 
+function isUserSettingConstraintError(
+  error: { code?: string; message?: string } | null | undefined,
+): boolean {
+  if (!error) return false;
+  if (error.code === "23514") return true;
+  return /user_settings_key_check|violates check constraint/i.test(error.message || "");
+}
+
 interface PdfAnnotationsRow {
   pdf_id: string;
   pages: Record<string, PdfAnnotation[]> | null;
@@ -1643,7 +1651,7 @@ export class SupabaseRepository implements Repository {
       .single();
 
     if (error) {
-      if (isMissingTableError(error)) {
+      if (isMissingTableError(error) || isUserSettingConstraintError(error)) {
         return { key, value, updatedAt };
       }
       throw new Error(error.message);

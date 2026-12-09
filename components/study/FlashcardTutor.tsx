@@ -48,7 +48,7 @@ import type {
   FlashcardTutorRequestBody,
   Note,
 } from "@/lib/types";
-import { cn, formatBytes, uid } from "@/lib/utils";
+import { cn, formatBytes, getClientTimeZone, uid } from "@/lib/utils";
 
 interface FlashcardTutorProps {
   repo: Repository;
@@ -405,6 +405,7 @@ function FlashcardTutorSession({
         scratchpadText: scratchpadText?.trim() || undefined,
         subjectName,
         note: noteContext,
+        timeZone: getClientTimeZone(),
         attachments: allAttachments.length > 0 ? allAttachments : undefined,
         reasoning,
         modelId,

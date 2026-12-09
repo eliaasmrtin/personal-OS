@@ -18,6 +18,12 @@ import {
   sanitizeDcaPlanValue,
   type DcaPlan,
 } from "./portfolio-dca";
+import {
+  GRADES_EVENT,
+  GRADES_STORAGE_KEY,
+  loadGradesState,
+  sanitizeGradesState,
+} from "./grades";
 import { getRepository, isSupabaseConfigured, type Repository } from "./storage";
 import {
   EXAM_SHIELD_KEY,
@@ -62,6 +68,9 @@ export function markUserSettingDirty(key: UserSettingKey): void {
 function readLocalSettingValue(key: UserSettingKey): unknown {
   if (key === "dca_plan") {
     return loadDcaPlan();
+  }
+  if (key === "academic_grades") {
+    return loadGradesState();
   }
   if (key === "flashcard_priorities") {
     return {
@@ -111,6 +120,18 @@ function applyRemoteSettingToLocal(key: UserSettingKey, value: unknown, updatedA
     return;
   }
 
+  if (key === "academic_grades") {
+    const clean = sanitizeGradesState(value);
+    try {
+      window.localStorage.setItem(GRADES_STORAGE_KEY, JSON.stringify(clean));
+      setLocalSettingTs(key, remoteMs);
+      window.dispatchEvent(new Event(GRADES_EVENT));
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
   if (key === "study_rhythm") {
     const obj = value as { energyMode?: StudyEnergyMode; examShield?: boolean };
     try {
@@ -138,6 +159,9 @@ function hasMeaningfulLocalValue(key: UserSettingKey): boolean {
     if (key === "dca_plan") {
       return window.localStorage.getItem(DCA_PLAN_STORAGE_KEY) !== null;
     }
+    if (key === "academic_grades") {
+      return window.localStorage.getItem(GRADES_STORAGE_KEY) !== null;
+    }
     if (key === "flashcard_priorities") {
       return (
         window.localStorage.getItem(NOTE_PRIORITIES_KEY) !== null ||
@@ -158,7 +182,12 @@ export async function pullUserSettingsFromCloud(repo: Repository): Promise<void>
   try {
     const records = await repo.listUserSettings();
     const byKey = new Map(records.map((r) => [r.key, r]));
-    const keys: UserSettingKey[] = ["dca_plan", "flashcard_priorities", "study_rhythm"];
+    const keys: UserSettingKey[] = [
+      "dca_plan",
+      "flashcard_priorities",
+      "study_rhythm",
+      "academic_grades",
+    ];
 
     for (const key of keys) {
       const remote = byKey.get(key);

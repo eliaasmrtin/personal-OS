@@ -15,7 +15,11 @@ import {
   toNDJSONStream,
   type AIMessage,
 } from "@/lib/ai";
-import { DEFAULT_APP_TIMEZONE, getZonedDateKey, isValidIanaTimeZone } from "@/lib/utils";
+import {
+  formatZonedDateTimeContext,
+  getZonedTimeParts,
+  resolveAppTimeZone,
+} from "@/lib/utils";
 import { tryHandleWorkspaceDataTool, WORKSPACE_DATA_TOOLS } from "@/lib/ai-action-tools";
 import { AttachmentResolveError, resolveIncomingAttachments } from "@/lib/ai-attachments-server";
 import { MEDIA_TOOL_DEFINITIONS, tryHandleMediaTool } from "@/lib/ai-media-tools";
@@ -128,9 +132,11 @@ export async function POST(req: Request) {
 
   const mode = body.mode ?? "chat";
   const now = new Date();
-  const timeZone = isValidIanaTimeZone(body.timeZone) ? body.timeZone.trim() : DEFAULT_APP_TIMEZONE;
-  const todayIso = getZonedDateKey(now, timeZone);
-  const weekday = new Intl.DateTimeFormat("es-ES", { weekday: "long", timeZone }).format(now);
+  const timeZone = resolveAppTimeZone(body.timeZone);
+  const timeParts = getZonedTimeParts(now, timeZone);
+  const todayIso = timeParts.dateKey;
+  const weekday = timeParts.weekday;
+  const dateTimeContext = formatZonedDateTimeContext(now, timeZone);
   const events = Array.isArray(body.events) ? body.events : [];
   const emails = Array.isArray(body.emails) ? body.emails : [];
   const memories = await loadUserMemoriesForRequest(req, body.memories);
@@ -155,7 +161,7 @@ export async function POST(req: Request) {
           messages: [
             {
               role: "user",
-              content: `Fecha de referencia: ${todayIso} (${weekday}). Zona horaria: ${body.timeZone || "Europe/Madrid"}.\n\nTexto del usuario: "${naturalText}"`,
+              content: `Fecha y hora de referencia: ${todayIso} (${weekday}) · Hora local: ${timeParts.time24} · Zona horaria: ${timeZone}.\n\nTexto del usuario: "${naturalText}"`,
             },
           ],
           reasoning: "fast",
@@ -235,8 +241,8 @@ export async function POST(req: Request) {
     }
 
     const summarySystem = memoryReadonlyBlock
-      ? `${INBOX_EXECUTIVE_SUMMARY_PROMPT}\n\nFecha actual: ${todayIso} (${weekday}).\n\n${memoryReadonlyBlock}`
-      : `${INBOX_EXECUTIVE_SUMMARY_PROMPT}\n\nFecha actual: ${todayIso} (${weekday}).`;
+      ? `${INBOX_EXECUTIVE_SUMMARY_PROMPT}\n\n${dateTimeContext}\n\n${memoryReadonlyBlock}`
+      : `${INBOX_EXECUTIVE_SUMMARY_PROMPT}\n\n${dateTimeContext}`;
 
     const stream = toNDJSONStream(
       provider.streamEvents({
@@ -290,8 +296,8 @@ export async function POST(req: Request) {
       : "";
 
     const draftSystem = memoryReadonlyBlock
-      ? `${DRAFT_REPLY_PROMPT}\n\nFecha actual: ${todayIso}.\n\n${memoryReadonlyBlock}`
-      : `${DRAFT_REPLY_PROMPT}\n\nFecha actual: ${todayIso}.`;
+      ? `${DRAFT_REPLY_PROMPT}\n\n${dateTimeContext}\n\n${memoryReadonlyBlock}`
+      : `${DRAFT_REPLY_PROMPT}\n\n${dateTimeContext}`;
 
     const stream = toNDJSONStream(
       provider.streamEvents({
@@ -363,7 +369,7 @@ export async function POST(req: Request) {
 
   const contextBlocks = [
     WORKSPACE_SYSTEM_PROMPT,
-    `Fecha y hora actual: ${todayIso} (${weekday}).`,
+    dateTimeContext,
     `<proximos_eventos>\n${formatEventsContext(events)}\n</proximos_eventos>`,
     `<correos_recientes>\n${formatEmailsContext(emails, false)}\n</correos_recientes>`,
   ];
@@ -411,7 +417,7 @@ export async function POST(req: Request) {
       tools: enableTools ? [...WORKSPACE_DATA_TOOLS, ...MEDIA_TOOL_DEFINITIONS] : undefined,
       onToolCall: enableTools
         ? async (call) => {
-            const handled = tryHandleWorkspaceDataTool(call.name, call.arguments);
+            const handled = tryHandleWorkspaceDataTool(call.name, call.arguments, timeZone);
             if (handled) return handled;
             const mediaRes = await tryHandleMediaTool(call.name, call.arguments);
             if (mediaRes) return mediaRes;

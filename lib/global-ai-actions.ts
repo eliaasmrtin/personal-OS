@@ -1,5 +1,6 @@
 "use client";
 
+import { applyGradeAIAction } from "./grades";
 import type { Repository } from "./storage";
 import type {
   CalendarEventItem,
@@ -180,6 +181,11 @@ async function executeStudyAction(
           await repo.deleteExam(created.id);
         },
       };
+    }
+
+    case "study.record_grade":
+    case "study.update_pau_goal": {
+      return applyGradeAIAction(action);
     }
 
     default:

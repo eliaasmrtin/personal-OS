@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import {
   ArrowRight,
   ArrowUpRight,
+  Award,
   CalendarDays,
   Clock,
   ExternalLink,
@@ -26,6 +27,7 @@ import { Modal } from "@/components/ui/Modal";
 import { formatExamCountdown, getDaysUntilExam } from "@/lib/exam-scheduler";
 import { dispatchOpenFileSearch } from "@/lib/file-search";
 import { isCardDue } from "@/lib/fsrs";
+import { calculatePauProjection, useAcademicGrades } from "@/lib/grades";
 import { createDemoEmails, createDemoEvents } from "@/lib/google-demo";
 import { getRepository, isSupabaseConfigured } from "@/lib/storage";
 import { getSupabase } from "@/lib/supabase-client";
@@ -158,6 +160,8 @@ export function HomeWorkspace() {
   const demoMode = useSyncExternalStore(subscribeDemoMode, getDemoModeSnapshot, () => true);
   const [counts, setCounts] = useState<WorkspaceCounts>(INITIAL_COUNTS);
   const [selectedEmail, setSelectedEmail] = useState<EmailMessageItem | null>(null);
+  const [gradesState] = useAcademicGrades();
+  const pauProjection = useMemo(() => calculatePauProjection(gradesState), [gradesState]);
 
   const fetchSummary = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -491,6 +495,18 @@ export function HomeWorkspace() {
                   ⌘K
                 </kbd>
               </button>
+
+              <Link
+                href="/notas"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-surface/80 hover:bg-elevated hover:border-white/[0.14] px-2.5 py-1 text-[12px] text-label-2 hover:text-label transition-colors"
+              >
+                <Award className="w-3.5 h-3.5 text-sys-purple" />
+                <span>
+                  {pauProjection.projectedTotal !== null
+                    ? `PAU: ${pauProjection.projectedTotal.toFixed(2)} / ${pauProjection.targetScore.toFixed(2)}`
+                    : `Notas PAU · Meta ${pauProjection.targetScore.toFixed(2)}`}
+                </span>
+              </Link>
             </div>
           </div>
         </header>
